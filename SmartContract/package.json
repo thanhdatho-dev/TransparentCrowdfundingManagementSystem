@@ -1,0 +1,25 @@
+{
+  "name": "crowdfunding-contracts",
+  "version": "1.0.0",
+  "description": "Crowdfunding smart contract system for Polygon",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "coverage": "hardhat coverage",
+    "deploy:testnet": "hardhat ignition deploy ignition/modules/CrowdFundingTestnet.js --network amoy",
+    "deploy:sepolia": "hardhat ignition deploy ignition/modules/CrowdFundingTestnet.js --network sepolia",
+    "demo:sepolia": "hardhat run scripts/demo.js --network sepolia",
+    "execute:sepolia": "hardhat run scripts/execute.js --network sepolia",
+    "verify:sepolia": "hardhat run scripts/verify-all.js --network sepolia",
+    "status:sepolia": "hardhat run scripts/status.js --network sepolia"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.22.17",
+    "dotenv": "^16.4.5"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.1.0"
+  }
+}

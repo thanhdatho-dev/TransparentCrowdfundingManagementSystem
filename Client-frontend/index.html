@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" class="scroll-smooth">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#059669" />
+    <meta
+      name="description"
+      content="Cairn — gây quỹ cộng đồng được kiểm chứng on-chain. Quyên góp cho các mục tiêu y tế, giáo dục, cứu trợ thiên tai và hoàn cảnh khó khăn với những chiến dịch minh bạch, do người ủng hộ quản trị trên Sepolia."
+    />
+    <title>Cairn · Gây quỹ một cách minh bạch</title>
+    <script>
+      // Apply theme before paint to avoid flash of wrong theme.
+      (function () {
+        try {
+          var stored = localStorage.getItem("cairn-theme");
+          var dark =
+            stored === "dark" ||
+            (!stored && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.classList.add("dark");
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

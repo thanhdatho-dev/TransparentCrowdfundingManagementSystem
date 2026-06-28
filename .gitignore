@@ -1,0 +1,40 @@
+# ── Root safety net for the DATN monorepo (Admin-frontend, Client-frontend, SmartContract, WebAPI).
+#    Each project also has its own .gitignore; these repo-wide rules are belt-and-suspenders,
+#    especially for secrets.
+
+# Secrets — NEVER commit (these hold real keys: owner private key, Alchemy, Pinata, Gmail, JWT)
+**/.env
+**/.env.*
+!**/.env.example
+**/appsettings.json
+**/appsettings.*.json
+
+# .NET build output
+**/bin/
+**/obj/
+**/[Dd]ebug/
+**/[Rr]elease/
+*.user
+
+# Node / frontend
+**/node_modules/
+**/dist/
+**/.vite/
+
+# Hardhat / SmartContract
+**/artifacts/
+**/cache/
+**/typechain-types/
+
+# IDE / OS
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.suo
+Thumbs.db
+.DS_Store
+
+# Logs
+*.log

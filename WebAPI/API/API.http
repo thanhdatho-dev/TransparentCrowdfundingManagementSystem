@@ -1,0 +1,66 @@
+@host = http://localhost:5038
+
+### ── Public (no auth) ───────────────────────────────────────────────
+GET {{host}}/api/categories
+Accept: application/json
+
+###
+GET {{host}}/api/campaigns?page=1&pageSize=20
+Accept: application/json
+
+###
+GET {{host}}/api/users/0x1111111111111111111111111111111111111111
+Accept: application/json
+
+### ── DEV: mint a token, then copy accessToken into @token below ──────
+# Roles: [] = plain user, ["Creator"], or ["Admin"]. Dev-only (404 in prod).
+# @name mint
+POST {{host}}/api/dev/token
+Content-Type: application/json
+
+{
+  "wallet": "0x1111111111111111111111111111111111111111",
+  "roles": ["Admin"],
+  "emailVerified": true
+}
+
+###
+# Paste the accessToken from the response above (or use the request-variable form):
+@token = {{mint.response.body.accessToken}}
+
+### ── Creator flow ([wallet]; ownership checked in handler) ───────────
+POST {{host}}/api/campaigns/draft
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "title": "Clean water for Village A",
+  "description": "Building a well.",
+  "category": "infrastructure",
+  "fundingTarget": "1000000000",
+  "endAt": "2026-09-01T00:00:00Z",
+  "imageUrls": []
+}
+
+###
+GET {{host}}/api/campaigns/mine
+Authorization: Bearer {{token}}
+
+### ── Admin flow (needs roles:["Admin"] in the minted token) ──────────
+GET {{host}}/api/admin/campaigns/pending
+Authorization: Bearer {{token}}
+
+###
+# POST {{host}}/api/admin/campaigns/{id}/approve
+# Authorization: Bearer {{token}}
+
+### ── Tx tracking ([auth]) ────────────────────────────────────────────
+POST {{host}}/api/transactions/track
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "txHash": "0x0000000000000000000000000000000000000000000000000000000000000001",
+  "type": "donate",
+  "campaignAddress": "0x2222222222222222222222222222222222222222"
+}

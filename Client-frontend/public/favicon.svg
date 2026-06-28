@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <rect width="32" height="32" rx="7" fill="#059669" />
+  <!-- Cairn: stacked stones -->
+  <ellipse cx="16" cy="24" rx="9" ry="3.4" fill="#ffffff" fill-opacity="0.95" />
+  <ellipse cx="16" cy="17.5" rx="6.6" ry="3" fill="#ffffff" fill-opacity="0.9" />
+  <ellipse cx="16" cy="11.5" rx="4.4" ry="2.5" fill="#ffffff" fill-opacity="0.85" />
+  <circle cx="16" cy="7" r="2.2" fill="#ffffff" />
+</svg>

@@ -1,0 +1,161 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/* Dark mode is class-driven (toggled on <html>), defaulting to system in index.html. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+  Cairn design tokens — one locked accent (emerald), cool zinc neutrals, dual mode.
+  Radius scale (documented, applied consistently):
+    cards/containers = rounded-2xl · buttons/inputs = rounded-xl · pills/badges/avatars = rounded-full
+*/
+:root {
+  --bg: #fafafa;          /* page */
+  --surface: #ffffff;     /* cards */
+  --surface-2: #f4f4f5;   /* subtle fills */
+  --fg: #09090b;          /* primary text */
+  --muted: #52525b;       /* secondary text (zinc-600, AA on bg) */
+  --faint: #a1a1aa;       /* tertiary / placeholder */
+  --line: #e4e4e7;        /* hairline border */
+  --line-strong: #d4d4d8;
+
+  --accent: #059669;            /* brand emerald — large display, icons, progress */
+  --accent-text: #047857;       /* accent as text/link on light bg (5.5:1) */
+  --accent-btn: #047857;        /* primary button fill */
+  --accent-btn-hover: #065f46;
+  --accent-btn-fg: #ffffff;     /* white on emerald-700 (5.5:1) */
+  --accent-soft: #ecfdf5;       /* soft tint bg */
+  --accent-soft-fg: #047857;
+
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --warn: #b45309;
+  --warn-soft: #fffbeb;
+  --info: #2563eb;
+  --info-soft: #eff6ff;
+
+  --ring: #059669;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #09090b;
+  --surface: #18181b;
+  --surface-2: #27272a;
+  --fg: #fafafa;
+  --muted: #a1a1aa;
+  --faint: #71717a;
+  --line: #27272a;
+  --line-strong: #3f3f46;
+
+  --accent: #10b981;
+  --accent-text: #34d399;       /* bright emerald on near-black (10:1) */
+  --accent-btn: #10b981;        /* bright fill ... */
+  --accent-btn-hover: #34d399;
+  --accent-btn-fg: #052e16;     /* ... with dark text (5.9:1) */
+  --accent-soft: #052e1f;
+  --accent-soft-fg: #6ee7b7;
+
+  --danger: #f87171;
+  --danger-soft: #2a1414;
+  --warn: #fbbf24;
+  --warn-soft: #281d09;
+  --info: #60a5fa;
+  --info-soft: #0f1d33;
+
+  --ring: #34d399;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-accent-btn: var(--accent-btn);
+  --color-accent-btn-hover: var(--accent-btn-hover);
+  --color-accent-btn-fg: var(--accent-btn-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-soft-fg: var(--accent-soft-fg);
+
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--line);
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv01", "cv03", "ss01";
+  }
+  /* Tabular figures everywhere numbers matter; mono utility handles the rest. */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+  /* Consistent, on-brand focus ring for keyboard users. */
+  :where(a, button, input, textarea, select, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 0.35rem;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 28%, transparent);
+  }
+}
+
+@layer utilities {
+  /* Thin, theme-aware scrollbars for inner scroll regions. */
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+  /* Truncate to N lines. */
+  .line-clamp-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .line-clamp-3 {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

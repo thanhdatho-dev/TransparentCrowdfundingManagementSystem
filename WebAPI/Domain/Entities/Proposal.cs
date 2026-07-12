@@ -48,6 +48,27 @@ namespace Domain.Entities
         public void SetState(ProposalState state) => State = state;
 
         /// <summary>
+        /// The outcome this proposal resolves to right now — computed off-chain, mirroring the contract's
+        /// <c>_syncProposalState</c> EXACTLY. The on-chain state is LAZY (only flips to APPROVED/FAIL on a
+        /// state-touching tx), and the DB caches that raw lazy state; this derives the real state so callers
+        /// don't treat a past-deadline or already-decided proposal as still VOTING.
+        ///   required = fundedAmount * quorumPercent / 100 (the FOR-vote approval threshold)
+        ///   • APPROVED the instant forVotes ≥ required (forVotes only grows → locked).
+        ///   • FAIL once approval is unreachable (fundedAmount − againstVotes &lt; required) or the window closed.
+        ///   • otherwise still VOTING.
+        /// Non-VOTING states are already final and pass through unchanged.
+        /// </summary>
+        public ProposalState EffectiveState(BigInteger fundedAmount, int quorumPercent, DateTime utcNow)
+        {
+            if (State != ProposalState.VOTING) return State;
+
+            var required = fundedAmount * quorumPercent / 100;
+            if (required > BigInteger.Zero && ForVotes >= required) return ProposalState.APPROVED;
+            if (fundedAmount - AgainstVotes < required || utcNow >= EndAt) return ProposalState.FAIL;
+            return ProposalState.VOTING;
+        }
+
+        /// <summary>
         /// Overwrite the proposal with the authoritative on-chain values (from getProposals).
         /// Unlike the event handlers, this carries the fields events don't: amount, ipfsCIDs,
         /// and the exact for/against tallies.

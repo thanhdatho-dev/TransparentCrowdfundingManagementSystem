@@ -1,6 +1,7 @@
 using Application.DTOs.Blockchain;
 using Application.Interfaces.Blockchain;
 using Domain.Constants;
+using Domain.Enums;
 using Domain.Exceptions.DomainExceptions;
 using Domain.Interfaces.Repositories;
 using MediatR;
@@ -28,6 +29,13 @@ namespace Application.Features.Campaigns.Commands.PrepareVote
 
             var proposal = await _uow.Proposals.GetByCampaignAndOnChainIdAsync(campaign.Id, request.OnChainProposalId, ct)
                 ?? throw new EntityNotFoundException("Không tìm thấy đề xuất chi tiêu.", ErrorCodes.NotFound);
+
+            // Contract only accepts votes while the proposal is VOTING (reverts NotInRightProposalState
+            // once it resolves to APPROVED/FAIL/EXECUTED). Use the EFFECTIVE state (mirrors _syncProposalState)
+            // so a proposal past its deadline — whose raw cached state is still VOTING — is correctly rejected,
+            // avoiding a doomed vote tx.
+            if (proposal.EffectiveState(campaign.FundedAmount, campaign.QuorumPercent, DateTime.UtcNow) != ProposalState.VOTING)
+                throw new BusinessRuleViolationException("Đề xuất này đã kết thúc bỏ phiếu.", ErrorCodes.InvalidCampaignStatus);
 
             if (await _uow.Proposals.HasVotedAsync(proposal.Id, request.VoterWallet, ct))
                 throw new BusinessRuleViolationException("Bạn đã bỏ phiếu cho đề xuất này rồi.", ErrorCodes.AlreadyExists);

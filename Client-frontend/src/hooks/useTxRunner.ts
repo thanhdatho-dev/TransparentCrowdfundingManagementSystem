@@ -22,6 +22,13 @@ export interface RunArgs {
   description?: string;
 }
 
+// Polygon Amoy enforces a minimum priority fee (~25 Gwei); wallets routinely estimate far lower
+// (~1.5 Gwei) and the RPC rejects the tx ("gas tip cap below minimum"). On Amoy we set EIP-1559 fees
+// explicitly so every tx clears the floor. Sepolia estimates fine, so it's left to the wallet.
+const AMOY_CHAIN_ID = 80002;
+const AMOY_MAX_PRIORITY_FEE = 30_000_000_000n; // 30 Gwei — above the ~25 Gwei minimum, with margin
+const AMOY_MAX_FEE = 100_000_000_000n; // 100 Gwei cap — Amoy base fee is tiny, so effective cost ≈ base + priority
+
 const PHASE_LABEL: Record<TxPhase, string> = {
   idle: "",
   approving: "Xác nhận việc cho phép chi tiêu trong ví của bạn",
@@ -57,11 +64,17 @@ export function useTxRunner() {
   const send = useCallback(
     async (tx: PreparedTx): Promise<`0x${string}`> => {
       if (!walletClient) throw new Error("Ví chưa được kết nối");
+      // On Amoy, override the wallet's too-low fee estimate so the tx meets the network minimum.
+      const amoyFees =
+        tx.chainId === AMOY_CHAIN_ID
+          ? { maxPriorityFeePerGas: AMOY_MAX_PRIORITY_FEE, maxFeePerGas: AMOY_MAX_FEE }
+          : {};
       return walletClient.sendTransaction({
         to: tx.to as `0x${string}`,
         data: tx.data as `0x${string}`,
         value: BigInt(tx.value || "0"),
         chainId: tx.chainId,
+        ...amoyFees,
       });
     },
     [walletClient],
@@ -86,7 +99,9 @@ export function useTxRunner() {
           setPhase("approving");
           const approveHash = await send(approve);
           setPhase("confirming-approve");
-          const approveReceipt = await publicClient.waitForTransactionReceipt({ hash: approveHash });
+          // Poll every 1s (viem defaults to 4s) so a mined tx is detected quickly. The chain's block
+          // time is the real floor (Sepolia ~12s, Amoy ~2s); this just trims the detection lag.
+          const approveReceipt = await publicClient.waitForTransactionReceipt({ hash: approveHash, pollingInterval: 1000 });
           // A receipt resolves even when the tx reverted — guard so we don't proceed to a
           // donation that can't succeed (and don't report a reverted approve as confirmed).
           if (approveReceipt.status === "reverted")
@@ -99,7 +114,7 @@ export function useTxRunner() {
         setHash(mainHash);
 
         setPhase("confirming");
-        const receipt = await publicClient.waitForTransactionReceipt({ hash: mainHash });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash: mainHash, pollingInterval: 1000 });
         if (receipt.status === "reverted")
           throw new Error("Giao dịch đã bị hoàn tác (revert) on-chain. Không có khoản tiền nào được chuyển.");
 

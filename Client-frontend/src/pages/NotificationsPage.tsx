@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { BellSlash, CheckCircle } from "@phosphor-icons/react";
 import { Container } from "@/components/layout/Layout";
 import { Card } from "@/components/ui/Card";
@@ -8,6 +9,8 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { EmptyState, ErrorState } from "@/components/ui/States";
 import { Pagination } from "@/components/ui/Pagination";
 import { useMarkAllRead, useMarkRead, useNotificationFeed } from "@/hooks/useNotifications";
+import { qk } from "@/hooks/queries";
+import { campaignKeyFromLink } from "@/lib/notificationNav";
 import { errorMessage } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type { NotificationItem } from "@/lib/types";
@@ -67,13 +70,20 @@ export function NotificationsPage() {
 
 function NotificationRow({ n }: { n: NotificationItem }) {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const markRead = useMarkRead();
 
   const go = () => {
     if (!n.isRead) markRead.mutate(n.id);
     if (n.link) {
-      if (/^https?:\/\//i.test(n.link)) window.location.href = n.link;
-      else navigate(n.link);
+      if (/^https?:\/\//i.test(n.link)) {
+        window.location.href = n.link;
+        return;
+      }
+      // Refresh the target campaign's cache so a page we're already on still reflects the new state.
+      const key = campaignKeyFromLink(n.link);
+      if (key) qc.invalidateQueries({ queryKey: qk.campaign(key) });
+      navigate(n.link);
     }
   };
 

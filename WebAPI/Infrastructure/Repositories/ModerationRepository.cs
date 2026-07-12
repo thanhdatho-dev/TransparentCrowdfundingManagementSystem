@@ -25,6 +25,34 @@ namespace Infrastructure.Repositories
                 .ToListAsync(ct).ConfigureAwait(false);
         }
 
+        public async Task<bool> HasActiveReportByReporterAsync(
+            Guid campaignId, string reporter, CancellationToken ct = default)
+        {
+            var addr = reporter.ToLowerInvariant();
+            return await _context.Reports.AsNoTracking()
+                .AnyAsync(r => r.CampaignId == campaignId && r.ReporterWalletAddress == addr
+                    && (r.Status == ReportStatus.OPEN || r.Status == ReportStatus.REVIEWING), ct)
+                .ConfigureAwait(false);
+        }
+
+        public Task<int> CountActiveReportersByCampaignAsync(Guid campaignId, CancellationToken ct = default) =>
+            _context.Reports.AsNoTracking()
+                .Where(r => r.CampaignId == campaignId
+                    && (r.Status == ReportStatus.OPEN || r.Status == ReportStatus.REVIEWING))
+                .Select(r => r.ReporterWalletAddress)
+                .Distinct()
+                .CountAsync(ct);
+
+        public async Task<IReadOnlyList<Report>> ListReportsByCampaignsAsync(
+            IReadOnlyCollection<Guid> campaignIds, CancellationToken ct = default)
+        {
+            if (campaignIds.Count == 0) return [];
+            return await _context.Reports.AsNoTracking()
+                .Where(r => campaignIds.Contains(r.CampaignId))
+                .OrderByDescending(r => r.CreatedAt)
+                .ToListAsync(ct).ConfigureAwait(false);
+        }
+
         public async Task<(IReadOnlyList<Report> Items, int Total)> ListReportsAsync(
             ReportStatus? status, Guid? campaignId, int page, int pageSize, CancellationToken ct = default)
         {

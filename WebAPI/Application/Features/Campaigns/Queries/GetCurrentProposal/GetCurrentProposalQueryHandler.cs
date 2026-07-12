@@ -19,7 +19,7 @@ namespace Application.Features.Campaigns.Queries.GetCurrentProposal
                 ?? throw new EntityNotFoundException("Không tìm thấy chiến dịch.", ErrorCodes.CampaignNotFound);
 
             var proposal = await _uow.Proposals.GetCurrentByCampaignAsync(campaign.Id, ct);
-            return proposal?.ToDto(campaign.QuorumPercent, campaign.Snapshot, DateTime.UtcNow);
+            return proposal?.ToDto(campaign.QuorumPercent, campaign.FundedAmount, DateTime.UtcNow);
         }
     }
 }

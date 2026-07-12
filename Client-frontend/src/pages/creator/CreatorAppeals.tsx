@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ShieldWarning, ClockCountdown, CheckCircle, XCircle, PaperPlaneTilt } from "@phosphor-icons/react";
+import { ShieldWarning, ClockCountdown, CheckCircle, XCircle, PaperPlaneTilt, Flag, Paperclip, EyeSlash } from "@phosphor-icons/react";
 import { Container } from "@/components/layout/Layout";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -10,9 +10,10 @@ import { DocumentUpload } from "@/components/media/DocumentUpload";
 import { useAppealCases } from "@/hooks/queries";
 import { Creator } from "@/lib/endpoints";
 import { errorMessage } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
+import { uploadFiles } from "@/lib/media";
+import { formatDateTime, mediaUrl } from "@/lib/format";
 import { useToast } from "@/components/ui/Toast";
-import type { Appeal, AppealCase } from "@/lib/types";
+import type { Appeal, AppealCase, ReportReason } from "@/lib/types";
 
 export function CreatorAppeals() {
   const { data, isLoading, isError, error, refetch } = useAppealCases(true);
@@ -66,13 +67,21 @@ function AppealCaseCard({ c, onDone }: { c: AppealCase; onDone: () => void }) {
               </Link>
             ) : null}
           </div>
-          {c.appealDeadline && (
+          {c.moderationStatus === "SUSPENDED" ? (
+            // Suspended → contestable at any time, no deadline (a reversible hide).
+            <div className="flex items-center gap-1.5 rounded-lg bg-danger-soft px-2.5 py-1 text-xs font-medium text-danger">
+              <EyeSlash size={14} weight="duotone" />
+              Đã tạm ẩn
+            </div>
+          ) : c.appealDeadline && new Date(c.appealDeadline).getTime() > Date.now() ? (
             <div className="flex items-center gap-1.5 rounded-lg bg-warn-soft px-2.5 py-1 text-xs font-medium text-warn">
               <ClockCountdown size={14} weight="duotone" />
               Hạn {formatDateTime(c.appealDeadline)}
             </div>
-          )}
+          ) : null}
         </div>
+
+        <ReportedReasons reports={c.reports} />
 
         {c.canAppeal ? (
           <>
@@ -88,6 +97,60 @@ function AppealCaseCard({ c, onDone }: { c: AppealCase; onDone: () => void }) {
         )}
       </CardBody>
     </Card>
+  );
+}
+
+const REPORT_STATUS_LABEL: Record<string, string> = {
+  OPEN: "Chưa xử lý",
+  REVIEWING: "Đang xem xét",
+  RESOLVED: "Đã xử lý",
+  REJECTED: "Đã bác bỏ",
+};
+
+// The donor reports that put this campaign under moderation — what the creator is defending against.
+// Reporter identity is omitted by the API (anti-retaliation); only the accusation is shown.
+function ReportedReasons({ reports }: { reports: ReportReason[] }) {
+  if (reports.length === 0) return null;
+  return (
+    <div className="mt-4 rounded-xl border border-warn/30 bg-warn-soft/40 p-3">
+      <div className="flex items-center gap-1.5 text-sm font-medium text-warn">
+        <Flag size={15} weight="fill" />
+        Nội dung báo cáo từ người đóng góp ({reports.length})
+      </div>
+      <p className="mt-1 text-xs text-muted">
+        Đây là các lý do khiến chiến dịch bị đưa vào kiểm duyệt. Danh tính người báo cáo được ẩn — hãy
+        dựa vào những điểm này để trình bày kháng nghị.
+      </p>
+      <ul className="mt-3 space-y-2">
+        {reports.map((r, i) => (
+          <li key={i} className="rounded-lg bg-surface p-2.5 text-sm">
+            <p className="whitespace-pre-line text-fg [overflow-wrap:anywhere]">{r.reason}</p>
+            {r.documents.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {r.documents.map((url) => (
+                  <li key={url}>
+                    <a
+                      href={mediaUrl(url) ?? url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs text-accent-text hover:underline [overflow-wrap:anywhere]"
+                    >
+                      <Paperclip size={13} weight="bold" className="shrink-0" />
+                      {url.substring(url.lastIndexOf("/") + 1) || url}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+              <span>{formatDateTime(r.createdAt)}</span>
+              <span aria-hidden>·</span>
+              <span>{REPORT_STATUS_LABEL[r.status] ?? r.status}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -146,7 +209,7 @@ function SubmittedAppeal({ c }: { c: AppealCase }) {
 function AppealForm({ address, onDone }: { address: string | null; onDone: () => void }) {
   const toast = useToast();
   const [content, setContent] = useState("");
-  const [documents, setDocuments] = useState<string[]>([]);
+  const [files, setFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async () => {
@@ -160,6 +223,8 @@ function AppealForm({ address, onDone }: { address: string | null; onDone: () =>
     }
     setSubmitting(true);
     try {
+      // Pin supporting documents to IPFS only now — when the appeal is actually being submitted.
+      const documents = files.length ? (await uploadFiles(files)).map((r) => r.url) : [];
       await Creator.appeal(address, content.trim(), documents);
       toast.success("Đã gửi kháng nghị", "Quản trị viên sẽ xem xét trong thời gian sớm.");
       onDone();
@@ -182,7 +247,7 @@ function AppealForm({ address, onDone }: { address: string | null; onDone: () =>
       />
       <div>
         <p className="mb-2 text-sm font-medium text-fg">Tài liệu minh chứng (tùy chọn)</p>
-        <DocumentUpload urls={documents} onChange={setDocuments} disabled={submitting} />
+        <DocumentUpload files={files} onChange={setFiles} disabled={submitting} />
       </div>
       <div className="flex justify-end">
         <Button loading={submitting} onClick={submit}>

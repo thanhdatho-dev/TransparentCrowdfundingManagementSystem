@@ -38,5 +38,52 @@ namespace Domain.Tests.Entities
             p.IpfsCidsJson.Should().Be("[\"cid1\",\"cid2\"]");
             p.State.Should().Be(ProposalState.APPROVED);
         }
+
+        // ---- EffectiveState: mirrors the contract's lazy _syncProposalState (fundedAmount 1000, quorum 60% → required 600) ----
+
+        [Fact]
+        public void EffectiveState_OpenWindowUnderQuorum_StaysVoting()
+        {
+            var p = Voting(forVotes: 100, againstVotes: 0, endsInDays: 2);
+            p.EffectiveState(1000, 60, DateTime.UtcNow).Should().Be(ProposalState.VOTING);
+        }
+
+        [Fact]
+        public void EffectiveState_QuorumReached_IsApprovedEvenBeforeDeadline()
+        {
+            var p = Voting(forVotes: 600, againstVotes: 0, endsInDays: 2); // 600 ≥ required
+            p.EffectiveState(1000, 60, DateTime.UtcNow).Should().Be(ProposalState.APPROVED);
+        }
+
+        [Fact]
+        public void EffectiveState_DeadlinePassedWithoutQuorum_IsFail()
+        {
+            // Raw state still VOTING (lazy), but the window closed under quorum → effectively FAIL.
+            var p = Voting(forVotes: 100, againstVotes: 0, endsInDays: -1);
+            p.EffectiveState(1000, 60, DateTime.UtcNow).Should().Be(ProposalState.FAIL);
+        }
+
+        [Fact]
+        public void EffectiveState_QuorumUnreachable_IsFailBeforeDeadline()
+        {
+            // fundedAmount − againstVotes = 1000 − 500 = 500 < required 600 → can never pass → FAIL early.
+            var p = Voting(forVotes: 100, againstVotes: 500, endsInDays: 2);
+            p.EffectiveState(1000, 60, DateTime.UtcNow).Should().Be(ProposalState.FAIL);
+        }
+
+        [Fact]
+        public void EffectiveState_TerminalStatesPassThrough()
+        {
+            var executed = Voting(0, 0, 2);
+            executed.SetState(ProposalState.EXECUTED);
+            executed.EffectiveState(1000, 60, DateTime.UtcNow).Should().Be(ProposalState.EXECUTED);
+        }
+
+        private static Proposal Voting(BigInteger forVotes, BigInteger againstVotes, int endsInDays)
+        {
+            var p = Proposal.Index(Guid.NewGuid(), 1, 100, DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(endsInDays), "[]");
+            p.UpdateTally(forVotes, againstVotes);
+            return p;
+        }
     }
 }

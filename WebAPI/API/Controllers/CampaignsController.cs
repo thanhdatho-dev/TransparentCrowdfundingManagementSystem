@@ -140,7 +140,7 @@ namespace API.Controllers
             var reporter = WalletClaim;
             if (string.IsNullOrEmpty(reporter)) return Unauthorized();
 
-            var result = await _sender.Send(new FileReportCommand(address, reporter, request.Reason), ct);
+            var result = await _sender.Send(new FileReportCommand(address, reporter, request.Reason, request.Documents), ct);
             return Ok(result);
         }
 

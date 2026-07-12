@@ -3,6 +3,7 @@ using System.Text;
 using Application.Interfaces.Blockchain;
 using Domain.Enums;
 using Infrastructure.Blockchain.Contracts.CampaignContract;
+using Nethereum.Contracts;
 using Nethereum.RPC.Eth.DTOs;
 
 namespace Infrastructure.Blockchain.Services
@@ -56,6 +57,91 @@ namespace Infrastructure.Blockchain.Services
                     VotedAt: at));
             }
             return result;
+        }
+
+        public async Task<IReadOnlyList<ChainDonationLog>> GetDonatedEventsAsync(
+            int chainId, string campaignAddress, long fromBlock, long toBlock, CancellationToken ct = default)
+        {
+            var web3 = _registry.Get(chainId).Web3;
+            var ev = web3.Eth.GetEvent<DonatedEventDTO>(campaignAddress);
+            var logs = await ev.GetAllChangesAsync(
+                ev.CreateFilterInput(new BlockParameter((ulong)fromBlock), new BlockParameter((ulong)toBlock)))
+                .ConfigureAwait(false);
+
+            var blockTimes = new Dictionary<long, DateTime>();
+            var result = new List<ChainDonationLog>(logs.Count);
+            foreach (var log in logs)
+            {
+                var block = (long)log.Log.BlockNumber.Value;
+                if (!blockTimes.TryGetValue(block, out var at))
+                {
+                    var b = await web3.Eth.Blocks.GetBlockWithTransactionsHashesByNumber
+                        .SendRequestAsync(new BlockParameter((ulong)block)).ConfigureAwait(false);
+                    at = DateTimeOffset.FromUnixTimeSeconds((long)b.Timestamp.Value).UtcDateTime;
+                    blockTimes[block] = at;
+                }
+                result.Add(new ChainDonationLog(
+                    Donor: log.Event.Donor,
+                    Amount: log.Event.Amount,
+                    BlockNumber: block,
+                    LogIndex: (int)log.Log.LogIndex.Value,
+                    TxHash: log.Log.TransactionHash,
+                    DonatedAt: at));
+            }
+            return result;
+        }
+
+        public async Task<IReadOnlyList<ChainDonationLog>> GetDonatedEventsByTxAsync(
+            int chainId, string campaignAddress, string txHash, CancellationToken ct = default)
+        {
+            var web3 = _registry.Get(chainId).Web3;
+            var receipt = await web3.Eth.Transactions.GetTransactionReceipt.SendRequestAsync(txHash).ConfigureAwait(false);
+            if (receipt is null) return []; // not mined yet
+
+            // The Donated event is emitted by the campaign clone — keep only logs from that address.
+            var decoded = receipt.DecodeAllEvents<DonatedEventDTO>()
+                .Where(l => string.Equals(l.Log.Address, campaignAddress, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (decoded.Count == 0) return [];
+
+            var block = (long)receipt.BlockNumber.Value;
+            var b = await web3.Eth.Blocks.GetBlockWithTransactionsHashesByNumber
+                .SendRequestAsync(new BlockParameter((ulong)block)).ConfigureAwait(false);
+            var at = DateTimeOffset.FromUnixTimeSeconds((long)b.Timestamp.Value).UtcDateTime;
+
+            return decoded.Select(l => new ChainDonationLog(
+                Donor: l.Event.Donor,
+                Amount: l.Event.Amount,
+                BlockNumber: block,
+                LogIndex: (int)l.Log.LogIndex.Value,
+                TxHash: receipt.TransactionHash,
+                DonatedAt: at)).ToList();
+        }
+
+        public async Task<IReadOnlyList<ChainVote>> GetVotedEventsByTxAsync(
+            int chainId, string campaignAddress, string txHash, CancellationToken ct = default)
+        {
+            var web3 = _registry.Get(chainId).Web3;
+            var receipt = await web3.Eth.Transactions.GetTransactionReceipt.SendRequestAsync(txHash).ConfigureAwait(false);
+            if (receipt is null) return []; // not mined yet
+
+            var decoded = receipt.DecodeAllEvents<VotedEventDTO>()
+                .Where(l => string.Equals(l.Log.Address, campaignAddress, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (decoded.Count == 0) return [];
+
+            var block = (long)receipt.BlockNumber.Value;
+            var b = await web3.Eth.Blocks.GetBlockWithTransactionsHashesByNumber
+                .SendRequestAsync(new BlockParameter((ulong)block)).ConfigureAwait(false);
+            var at = DateTimeOffset.FromUnixTimeSeconds((long)b.Timestamp.Value).UtcDateTime;
+
+            return decoded.Select(l => new ChainVote(
+                ProposalId: (long)l.Event.ProposalId,
+                Voter: l.Event.Donor,
+                IsFor: l.Event.IsFor,
+                BlockNumber: block,
+                TxHash: receipt.TransactionHash,
+                VotedAt: at)).ToList();
         }
 
         public async Task<ChainCampaignInfo> GetCampaignInfoAsync(int chainId, string campaignAddress, CancellationToken ct = default)

@@ -17,5 +17,19 @@ namespace Application.Interfaces.Blockchain
         /// <summary>Scan <c>Voted</c> logs for a campaign over a block range (respect the provider's
         /// per-call block-range cap; chunk externally). Used by the reconciler's vote backfill.</summary>
         Task<IReadOnlyList<ChainVote>> GetVotedEventsAsync(int chainId, string campaignAddress, long fromBlock, long toBlock, CancellationToken ct = default);
+
+        /// <summary>Scan <c>Donated</c> logs for a campaign over a block range — carries the real tx hash
+        /// (unlike getDonations). Used by the reconciler to give backfilled donations an explorer link.</summary>
+        Task<IReadOnlyList<ChainDonationLog>> GetDonatedEventsAsync(int chainId, string campaignAddress, long fromBlock, long toBlock, CancellationToken ct = default);
+
+        /// <summary>Decode the campaign's <c>Donated</c> event(s) from a single (already-mined) tx receipt.
+        /// Lets a donor's own donation be recorded the instant their tx confirms, with no indexer wait.
+        /// Returns empty if the tx isn't mined yet or emits no matching event.</summary>
+        Task<IReadOnlyList<ChainDonationLog>> GetDonatedEventsByTxAsync(int chainId, string campaignAddress, string txHash, CancellationToken ct = default);
+
+        /// <summary>Decode the campaign's <c>Voted</c> event(s) from a single (already-mined) tx receipt,
+        /// so a voter's own vote is recorded the instant their tx confirms (no indexer wait). Empty if
+        /// the tx isn't mined yet or emits no matching event.</summary>
+        Task<IReadOnlyList<ChainVote>> GetVotedEventsByTxAsync(int chainId, string campaignAddress, string txHash, CancellationToken ct = default);
     }
 }

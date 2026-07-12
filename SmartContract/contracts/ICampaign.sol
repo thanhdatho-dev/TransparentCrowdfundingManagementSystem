@@ -125,8 +125,13 @@ interface ICampaign {
     /// @notice Function called while the campaign is in an incompatible state.
     error CannotExecuteInCurrentState();
 
-    /// @notice Proposal withdraw amount is outside the allowed 5%-20% range.
-    error WithdrawAmountOutOfRange5To20Percent();
+    /// @notice Proposal withdraw amount is outside the campaign's allowed [min, max]% range
+    ///         (the bounds are set per category + fund size at publish time).
+    error WithdrawAmountOutOfRange();
+
+    /// @notice The withdraw-policy percentages supplied at initialize are invalid
+    ///         (e.g. zero min, or a bound above 100%).
+    error InvalidWithdrawPolicy();
 
     /// @notice A VOTING or APPROVED proposal already exists.
     error CurrentProposalStillWorking();
@@ -171,7 +176,8 @@ interface ICampaign {
 
     /// @notice Create a spending proposal (creator only, ACTIVE state).
     /// @param ipfsCID IPFS CID(s) describing the proposal.
-    /// @param amount The USDT amount requested (5%-20% of fundedAmount; 10% cap for the first).
+    /// @param amount The USDT amount requested. Bounded to [minWithdrawPct, firstMax/maxWithdrawPct]%
+    ///        of fundedAmount — the percentages are set per campaign category + fund size at publish.
     /// @param endAt The voting deadline (>= 24h from now).
     function createProposal(bytes[] calldata ipfsCID, uint256 amount, uint256 endAt) external;
 

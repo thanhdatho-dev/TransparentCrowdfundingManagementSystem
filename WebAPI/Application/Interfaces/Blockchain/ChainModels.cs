@@ -25,6 +25,17 @@ namespace Application.Interfaces.Blockchain
         BigInteger Amount,
         DateTime DonatedAt);
 
+    /// <summary>A <c>Donated</c> event read by re-scanning logs — unlike the hashless getDonations view,
+    /// it carries the originating tx hash + log index. Lets the reconciler upgrade a synthetic backfill
+    /// into an authoritative row the UI can deep-link to the transaction on the block explorer.</summary>
+    public record ChainDonationLog(
+        string Donor,
+        BigInteger Amount,
+        long BlockNumber,
+        int LogIndex,
+        string TxHash,
+        DateTime DonatedAt);
+
     /// <summary>A <c>Voted</c> event read by re-scanning logs. The contract has no voter-enumeration
     /// view (the votes mapping is private), so individual vote rows can only come from events — this
     /// lets the reconciler backfill votes the forward indexer missed (campaign linked after the vote

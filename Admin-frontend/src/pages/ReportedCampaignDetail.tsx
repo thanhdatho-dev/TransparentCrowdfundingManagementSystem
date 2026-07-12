@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { CaretLeft, Flag, ArrowRight } from "@phosphor-icons/react";
+import { CaretLeft, Flag, ArrowRight, Paperclip } from "@phosphor-icons/react";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -177,6 +177,11 @@ export function ReportedCampaignDetail() {
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge tone={REPORT_STATUS_TONE[r.status] ?? "neutral"}>{r.status}</Badge>
                           <span className="text-sm text-muted">{formatDateTime(r.createdAt)}</span>
+                          {r.documents.length > 0 && (
+                            <span className="inline-flex items-center gap-1 text-xs text-muted">
+                              <Paperclip className="size-3.5" /> {r.documents.length}
+                            </span>
+                          )}
                         </div>
                         <p className="mt-2 text-fg">{r.reason}</p>
                         <p className="mt-1 text-sm text-muted">

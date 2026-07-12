@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight } from "@phosphor-icons/react";
+import { useAccount } from "wagmi";
+import { ArrowRight, Coins, Warning } from "@phosphor-icons/react";
 import { Container } from "@/components/layout/Layout";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -9,10 +10,21 @@ import { MediaUpload } from "@/components/media/MediaUpload";
 import { CategoryChip } from "@/components/campaign/badges";
 import { Progress } from "@/components/ui/Progress";
 import { useToast } from "@/components/ui/Toast";
+import { useUsdtBalance } from "@/hooks/useUsdtBalance";
 import { Creator } from "@/lib/endpoints";
 import { errorMessage } from "@/lib/api";
-import { toBaseUnits, fallbackCover, formatUsdt, mediaUrl } from "@/lib/format";
+import { toBaseUnits, fallbackCover, formatUsdt, usdt, mediaUrl } from "@/lib/format";
 import { CATEGORIES, CHAIN_ID, SUPPORTED_CHAIN_IDS, chainNameFor } from "@/lib/constants";
+
+// The platform pulls a 5% deposit fee (of the funding target) at publish. So the largest goal a
+// creator can back is balance / 5% = balance × 20. Keep this in lockstep with DEPOSIT_FEE on-chain
+// and the API-side guard in CreateDraftCommandHandler.
+const DEPOSIT_FEE_PCT = 5n;
+const maxGoalFor = (balanceBase: string) => (BigInt(balanceBase) * 100n) / DEPOSIT_FEE_PCT;
+
+// Contract MIN_FUNDING_TARGET = 100 USDT (6 decimals). Enforced at draft time so a goal that could
+// never publish is rejected up front (mirrors CreateDraftCommandValidator).
+const MIN_GOAL_BASE = 100n * 1_000_000n;
 
 interface FormState {
   title: string;
@@ -44,9 +56,32 @@ function defaultDeadline(): string {
 export function CreateCampaign() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { address } = useAccount();
   const [form, setForm] = useState<FormState>({ ...EMPTY, endAt: defaultDeadline() });
   const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({});
   const [submitting, setSubmitting] = useState(false);
+
+  // Read the creator's USDT balance on the chosen network — the deposit fee is pulled there.
+  const { balance, isLoading: balanceLoading } = useUsdtBalance(address, form.chainId);
+  const maxGoalBase = balance != null ? maxGoalFor(balance) : null;
+  // Wallet connected but the balance read hasn't resolved (flaky public RPC / still loading): we can't
+  // compute the max locally, so the API-side guard is what enforces it on save.
+  const balanceUnknown = !!address && balance == null;
+
+  // Parse the entered goal to base units; null when empty/malformed (a separate rule flags that).
+  const targetBase = (() => {
+    try {
+      const v = BigInt(toBaseUnits(form.fundingTarget || "0"));
+      return v > 0n ? v : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  // Below the contract minimum (100 USDT) → block regardless of balance.
+  const belowMin = targetBase != null && targetBase < MIN_GOAL_BASE;
+  // Over the ceiling their balance can cover the 5% deposit for → block submit.
+  const exceedsBalance = maxGoalBase != null && targetBase != null && targetBase > maxGoalBase;
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((f) => ({ ...f, [key]: value }));
@@ -60,8 +95,11 @@ export function CreateCampaign() {
       e.description = "Kể câu chuyện với ít nhất 40 ký tự.";
     if (!form.category) e.category = "Chọn một danh mục.";
     try {
-      if (BigInt(toBaseUnits(form.fundingTarget || "0")) <= 0n)
-        e.fundingTarget = "Đặt mục tiêu gây quỹ lớn hơn 0.";
+      const t = BigInt(toBaseUnits(form.fundingTarget || "0"));
+      if (t <= 0n) e.fundingTarget = "Đặt mục tiêu gây quỹ lớn hơn 0.";
+      else if (t < MIN_GOAL_BASE) e.fundingTarget = "Mục tiêu gây quỹ tối thiểu là 100 USDT.";
+      else if (exceedsBalance)
+        e.fundingTarget = `Vượt quá khả năng ký quỹ. Tối đa ${usdt(maxGoalBase!.toString())} với số dư hiện tại.`;
     } catch {
       e.fundingTarget = "Nhập số tiền hợp lệ.";
     }
@@ -176,6 +214,42 @@ export function CreateCampaign() {
             />
           </div>
 
+          {/* Funding-goal guidance: minimum 100 USDT, and the max the creator's balance can back
+              (5% deposit is pulled at publish). Falls back to a note when the balance can't be read. */}
+          {belowMin ? (
+            <div className="-mt-2 flex items-start gap-1.5 rounded-xl bg-danger-soft px-3 py-2 text-xs text-danger">
+              <Warning size={14} weight="fill" className="mt-0.5 shrink-0" />
+              <span>Mục tiêu gây quỹ tối thiểu là <span className="font-medium">100 USDT</span>.</span>
+            </div>
+          ) : balance != null && maxGoalBase != null ? (
+            <div
+              className={`-mt-2 flex items-start gap-1.5 rounded-xl px-3 py-2 text-xs ${
+                exceedsBalance ? "bg-danger-soft text-danger" : "bg-surface-2 text-muted"
+              }`}
+            >
+              {exceedsBalance ? (
+                <Warning size={14} weight="fill" className="mt-0.5 shrink-0" />
+              ) : (
+                <Coins size={14} weight="bold" className="mt-0.5 shrink-0" />
+              )}
+              <span>
+                Số dư của bạn <span className="font-medium text-fg">{usdt(balance)}</span> — mỗi chiến dịch
+                cần ký quỹ 5% mục tiêu, nên bạn có thể đặt mục tiêu tối đa{" "}
+                <span className="font-medium text-fg">{usdt(maxGoalBase.toString())}</span>.
+                {exceedsBalance && " Hãy giảm mục tiêu hoặc nạp thêm USDT."}
+              </span>
+            </div>
+          ) : balanceUnknown ? (
+            <div className="-mt-2 flex items-start gap-1.5 rounded-xl bg-surface-2 px-3 py-2 text-xs text-muted">
+              <Coins size={14} weight="bold" className="mt-0.5 shrink-0" />
+              <span>
+                {balanceLoading
+                  ? "Đang đọc số dư ví để tính mục tiêu tối đa…"
+                  : "Chưa đọc được số dư ví. Hệ thống vẫn sẽ kiểm tra khả năng ký quỹ 5% khi bạn lưu bản nháp."}
+              </span>
+            </div>
+          ) : null}
+
           <Input
             label="Hạn gây quỹ"
             required
@@ -205,7 +279,7 @@ export function CreateCampaign() {
           </div>
 
           <div className="flex justify-end gap-3 pt-2">
-            <Button type="submit" loading={submitting}>
+            <Button type="submit" loading={submitting} disabled={exceedsBalance || belowMin}>
               Lưu bản nháp <ArrowRight size={17} weight="bold" />
             </Button>
           </div>

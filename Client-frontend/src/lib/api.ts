@@ -80,7 +80,10 @@ async function request<T>(
     if (fresh) res = await doFetch();
   }
 
-  if (res.status === 204) return undefined as T;
+  // 204 = no content. Return null (NOT undefined): TanStack Query rejects an undefined queryFn result
+  // ("Query data cannot be undefined") and keeps the query pending/refetching, which e.g. hides the
+  // "create first proposal" form (proposals/current returns 204 when a campaign has no proposal yet).
+  if (res.status === 204) return null as T;
 
   const text = await res.text();
   const data = text ? safeJson(text) : null;

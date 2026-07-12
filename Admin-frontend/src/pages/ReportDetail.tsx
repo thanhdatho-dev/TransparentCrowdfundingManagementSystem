@@ -1,5 +1,5 @@
 import { Link, useParams } from "react-router-dom";
-import { CaretLeft, ArrowSquareOut, Flag } from "@phosphor-icons/react";
+import { CaretLeft, ArrowSquareOut, Flag, FilePdf, FileImage, Paperclip } from "@phosphor-icons/react";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -9,6 +9,12 @@ import { useInvalidateAdmin, useReport, useUpdateReportStatus } from "@/hooks/qu
 import { errorMessage } from "@/lib/api";
 import { formatDateTime, shortAddress } from "@/lib/format";
 import type { Tone } from "@/lib/constants";
+
+const isPdf = (url: string) => /\.pdf$/i.test(url.split("?")[0]);
+const fileLabel = (url: string) => {
+  const clean = url.split("?")[0].replace(/\/$/, "");
+  return clean.substring(clean.lastIndexOf("/") + 1) || url;
+};
 
 const STATUS_TONE: Record<string, Tone> = {
   OPEN: "warn",
@@ -56,6 +62,32 @@ export function ReportDetail() {
             <h2 className="text-sm font-medium text-muted">Lý do</h2>
             <p className="mt-1 whitespace-pre-wrap text-fg">{r.reason}</p>
           </div>
+          {r.documents.length > 0 && (
+            <div className="border-t border-line pt-4">
+              <h2 className="flex items-center gap-1.5 text-sm font-medium text-muted">
+                <Paperclip className="size-4" /> Minh chứng đính kèm ({r.documents.length})
+              </h2>
+              <ul className="mt-2 space-y-2">
+                {r.documents.map((url) => {
+                  const Icon = isPdf(url) ? FilePdf : FileImage;
+                  return (
+                    <li key={url}>
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-2.5 rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm text-accent-text transition-colors hover:border-line-strong"
+                      >
+                        <Icon weight="duotone" className="size-5 shrink-0 text-muted" />
+                        <span className="min-w-0 flex-1 truncate [overflow-wrap:anywhere]">{fileLabel(url)}</span>
+                        <ArrowSquareOut className="size-4 shrink-0" />
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
           <div className="grid gap-3 border-t border-line pt-4 text-sm sm:grid-cols-2">
             <Row label="Người báo cáo" value={shortAddress(r.reporterWalletAddress)} mono />
             <Row label="Đã gửi" value={formatDateTime(r.createdAt)} />

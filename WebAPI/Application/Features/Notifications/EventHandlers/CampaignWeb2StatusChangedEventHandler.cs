@@ -18,12 +18,12 @@ namespace Application.Features.Notifications.EventHandlers
             var (title, message) = e.Status switch
             {
                 CampaignWeb2Status.VERIFIED => (
-                    "Your campaign was approved",
-                    $"\"{e.Title}\" passed review. You can now publish it on-chain to start fundraising."),
+                    "Chiến dịch của bạn đã được duyệt",
+                    $"\"{e.Title}\" đã qua kiểm duyệt. Bạn có thể phát hành on-chain để bắt đầu gây quỹ."),
                 CampaignWeb2Status.REJECTED => (
-                    "Your campaign needs changes",
-                    $"\"{e.Title}\" was not approved.{(string.IsNullOrWhiteSpace(e.Reason) ? "" : $" Reason: {e.Reason}.")} Edit it and resubmit."),
-                _ => ($"Campaign status updated", $"\"{e.Title}\" status changed to {e.Status}.")
+                    "Chiến dịch của bạn cần chỉnh sửa",
+                    $"\"{e.Title}\" chưa được duyệt.{(string.IsNullOrWhiteSpace(e.Reason) ? "" : $" Lý do: {e.Reason}.")} Hãy chỉnh sửa và gửi lại."),
+                _ => ("Cập nhật trạng thái chiến dịch", $"Trạng thái của \"{e.Title}\" đã thay đổi.")
             };
 
             return _notifications.NotifyAsync(

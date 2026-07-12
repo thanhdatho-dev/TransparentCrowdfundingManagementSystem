@@ -20,6 +20,16 @@ const DONOR2_AMOUNT = USDT(40_000);
 
 const QUORUM_PERCENT = 60; // platform default approval quorum
 
+// Category used by the fixtures (0 = Medical) and the fund-size tier of FUNDING_TARGET.
+// FUNDING_TARGET (100k) sits in the Large tier (2). The fixture pins this cell's withdraw
+// policy to the classic 5/10/20 so the existing amount-based tests read unchanged; the
+// default matrix + overrides are exercised by their own dedicated tests.
+const CATEGORY = 0;
+const TIER = 2;
+const WITHDRAW_MIN_PCT = 5;
+const WITHDRAW_FIRST_MAX_PCT = 10;
+const WITHDRAW_MAX_PCT = 20;
+
 const CID = () => [ethers.toUtf8Bytes("QmTestProposalCID")];
 
 /* -------------------------------------------------------------------------- */
@@ -51,6 +61,11 @@ async function deployFixture() {
   // Creator approves the platform to pull the upfront deposit fee.
   await usdt.connect(creator).approve(platformAddr, MINT_AMOUNT);
 
+  // Pin the fixture's (category, tier) cell to the classic 5/10/20 so amount-based tests are stable.
+  await platform
+    .connect(owner)
+    .setWithdrawPolicy(CATEGORY, TIER, WITHDRAW_MIN_PCT, WITHDRAW_FIRST_MAX_PCT, WITHDRAW_MAX_PCT);
+
   return { usdt, platform, owner, creator, donor1, donor2, donor3, outsider };
 }
 
@@ -65,7 +80,7 @@ async function publishedCampaignFixture() {
 
   const tx = await platform
     .connect(creator)
-    .publishCampaign(FUNDING_TARGET, endAt);
+    .publishCampaign(FUNDING_TARGET, endAt, CATEGORY);
   await tx.wait();
 
   const cloneAddr = await platform.campaignList(0);
@@ -120,6 +135,8 @@ module.exports = {
   DONOR2_AMOUNT,
   CID,
   QUORUM_PERCENT,
+  CATEGORY,
+  TIER,
   deployFixture,
   publishedCampaignFixture,
   activeCampaignFixture,

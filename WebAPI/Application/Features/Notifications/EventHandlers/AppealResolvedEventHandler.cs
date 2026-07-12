@@ -16,10 +16,10 @@ namespace Application.Features.Notifications.EventHandlers
         public Task Handle(AppealResolvedEvent e, CancellationToken ct)
         {
             var (title, message) = e.Status == AppealStatus.ACCEPTED
-                ? ("Your appeal was accepted",
-                   $"Your appeal for \"{e.CampaignTitle}\" was accepted — the campaign has been restored.")
-                : ("Your appeal was rejected",
-                   $"Your appeal for \"{e.CampaignTitle}\" was rejected. The campaign remains under moderation and may be suspended.");
+                ? ("Kháng nghị của bạn đã được chấp nhận",
+                   $"Kháng nghị cho \"{e.CampaignTitle}\" đã được chấp nhận — chiến dịch đã được khôi phục.")
+                : ("Kháng nghị của bạn đã bị từ chối",
+                   $"Kháng nghị cho \"{e.CampaignTitle}\" đã bị từ chối. Chiến dịch vẫn trong diện kiểm duyệt và có thể bị tạm ẩn.");
 
             return _notifications.NotifyAsync(
                 [e.CreatorWallet],

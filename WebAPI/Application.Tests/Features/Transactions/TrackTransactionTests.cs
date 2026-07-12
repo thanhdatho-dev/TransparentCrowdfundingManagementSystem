@@ -1,10 +1,12 @@
 using Application.Features.Transactions.Commands.TrackTransaction;
 using Application.Features.Transactions.Queries.GetTransactionStatus;
+using Application.Interfaces.Blockchain;
 using Domain.Entities;
 using Domain.Enums;
 using Domain.Exceptions.DomainExceptions;
 using Domain.Interfaces.Repositories;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Moq;
 
 namespace Application.Tests.Features.Transactions
@@ -12,12 +14,16 @@ namespace Application.Tests.Features.Transactions
     public class TrackTransactionTests
     {
         private readonly Mock<IUnitOfWork> _uow = new();
+        private readonly Mock<IChainSyncReader> _reader = new();
+        private readonly Mock<ILogger<TrackTransactionCommandHandler>> _logger = new();
 
         [Fact]
         public async Task Track_NewHash_PersistsPendingTx()
         {
             _uow.Setup(x => x.Transactions.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((IndexedTransaction?)null);
-            var sut = new TrackTransactionCommandHandler(_uow.Object);
+            // Donation index path: no campaign resolves → it returns early without touching donations.
+            _uow.Setup(x => x.Campaigns.GetByAddressAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((Campaign?)null);
+            var sut = new TrackTransactionCommandHandler(_uow.Object, _reader.Object, _logger.Object);
 
             await sut.Handle(new TrackTransactionCommand("0xAbC", "donate", "0xFrom", "0xCampaign"), CancellationToken.None);
 
@@ -31,7 +37,7 @@ namespace Application.Tests.Features.Transactions
         {
             _uow.Setup(x => x.Transactions.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new IndexedTransaction { TxHash = "0xabc" });
-            var sut = new TrackTransactionCommandHandler(_uow.Object);
+            var sut = new TrackTransactionCommandHandler(_uow.Object, _reader.Object, _logger.Object);
 
             await sut.Handle(new TrackTransactionCommand("0xabc", "donate", "0xFrom", null), CancellationToken.None);
 

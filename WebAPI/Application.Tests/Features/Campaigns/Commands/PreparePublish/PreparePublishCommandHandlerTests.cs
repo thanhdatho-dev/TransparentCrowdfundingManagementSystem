@@ -25,7 +25,10 @@ namespace Application.Tests.Features.Campaigns.Commands.PreparePublish
         {
             _tx.Setup(x => x.PlatformAddress(It.IsAny<int>())).Returns(Platform);
             _tx.Setup(x => x.BuildApprove(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<BigInteger>())).Returns(new PreparedTransactionDto());
-            _tx.Setup(x => x.BuildPublish(It.IsAny<int>(), It.IsAny<BigInteger>(), It.IsAny<BigInteger>())).Returns(new PreparedTransactionDto());
+            _tx.Setup(x => x.BuildPublish(It.IsAny<int>(), It.IsAny<BigInteger>(), It.IsAny<BigInteger>(), It.IsAny<byte>())).Returns(new PreparedTransactionDto());
+            // Default: creator can cover the 5% deposit fee.
+            _chain.Setup(x => x.GetUsdtBalanceAsync(It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CampaignBuilder.Target);
             _sut = new PreparePublishCommandHandler(_uow.Object, _chain.Object, _tx.Object);
         }
 
@@ -58,6 +61,20 @@ namespace Application.Tests.Features.Campaigns.Commands.PreparePublish
 
             result.NeedsApproval.Should().BeFalse();
             result.Approve.Should().BeNull();
+        }
+
+        [Fact]
+        public async Task Handle_InsufficientBalance_ThrowsBusinessRule()
+        {
+            var campaign = CampaignBuilder.Verified();
+            _uow.Setup(x => x.Campaigns.GetByIdAsync(campaign.Id, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
+            _chain.Setup(x => x.GetUsdtBalanceAsync(It.IsAny<int>(), CampaignBuilder.Creator, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CampaignBuilder.Target * 5 / 100 - BigInteger.One); // one wei short of the fee
+
+            var act = () => _sut.Handle(new PreparePublishCommand(campaign.Id, CampaignBuilder.Creator, 11155111), CancellationToken.None);
+
+            await act.Should().ThrowAsync<BusinessRuleViolationException>()
+                .Where(e => e.ErrorCode == ErrorCodes.InsufficientBalance);
         }
 
         [Fact]

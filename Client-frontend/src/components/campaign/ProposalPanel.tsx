@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ThumbsUp,
@@ -14,12 +14,14 @@ import {
 import type { CampaignDetail, Proposal } from "@/lib/types";
 import { Actions, Creator, Media } from "@/lib/endpoints";
 import { errorMessage } from "@/lib/api";
-import { clampPct, formatDateTime, formatUsdt, isAddressEqual, parseUtc, shortAddress, toBaseUnits, usdt } from "@/lib/format";
+import { clampPct, formatDateTime, formatUsdt, isAddressEqual, parseUtc, toBaseUnits, usdt } from "@/lib/format";
 import { useAuth } from "@/auth/AuthProvider";
 import { useToast } from "@/components/ui/Toast";
 import { useTxRunner } from "@/hooks/useTxRunner";
 import { useCampaignProposals, useCurrentProposal, useProposalVoters, qk } from "@/hooks/queries";
 import { useIsDonor } from "@/hooks/useIsDonor";
+import { IPFS_GATEWAY } from "@/lib/constants";
+import { withdrawPolicyFor } from "@/lib/withdrawPolicy";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -35,11 +37,20 @@ const PROP_TONE: Record<string, "info" | "accent" | "danger" | "neutral"> = {
   FAIL: "danger",
 };
 
-// A new spending proposal can only be opened once the previous one is actually done on-chain
-// (the contract forbids it until the latest is EXECUTED). Keyed off the RAW chain state, not the
-// effective one, so an early-resolved outcome doesn't surface the button before the chain agrees.
+// Vietnamese labels for the proposal state badge (effective state from the API).
+const PROP_STATE_LABEL: Record<string, string> = {
+  VOTING: "Đang bỏ phiếu",
+  APPROVED: "Đã duyệt",
+  EXECUTED: "Đã giải ngân",
+  FAIL: "Không đạt",
+};
+
+// A new spending proposal can be opened once the previous one is resolved — the contract allows it
+// when the latest is FAIL or EXECUTED and only blocks while VOTING/APPROVED (createProposal itself
+// syncs the old one to FAIL first). Keyed off the EFFECTIVE state so a proposal that failed at its
+// deadline surfaces the button immediately, matching the contract + backend (no wait for on-chain sync).
 function canOpenNew(proposal: Proposal | null | undefined): boolean {
-  return !proposal || proposal.chainState === "EXECUTED" || proposal.chainState === "FAIL";
+  return !proposal || proposal.state === "EXECUTED" || proposal.state === "FAIL";
 }
 
 /** Two-segment For (green) / Against (red) bar, proportional to the votes cast. Empty when no votes. */
@@ -61,9 +72,11 @@ function TallyBar({ forVotes, againstVotes }: { forVotes: string; againstVotes: 
   );
 }
 
-/** Resolve a supporting-doc reference to a link (full URL as-is, bare CID via gateway). */
+/** Resolve a supporting-doc reference to a link: a full URL passes through; a bare CID (what gets
+ *  stored on-chain) resolves via the configured IPFS gateway where it's actually pinned. */
 function docHref(ref: string): string {
-  return /^https?:\/\//i.test(ref) ? ref : `https://ipfs.io/ipfs/${ref}`;
+  const trimmed = ref.trim().replace(/^ipfs:\/\//i, "");
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `${IPFS_GATEWAY}${trimmed}`;
 }
 
 export function ProposalPanel({ campaign }: { campaign: CampaignDetail }) {
@@ -117,7 +130,7 @@ function ProposalHistory({ address, excludeOnChainId }: { address: string; exclu
                   <span className="font-mono text-fg tnum">{usdt(p.amount)}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Badge tone={PROP_TONE[p.state] ?? "neutral"}>{p.state}</Badge>
+                  <Badge tone={PROP_TONE[p.state] ?? "neutral"}>{PROP_STATE_LABEL[p.state] ?? p.state}</Badge>
                   <CaretRight size={14} weight="bold" className="text-faint" />
                 </div>
               </button>
@@ -148,7 +161,7 @@ function ProposalDetailModal({ proposal, onClose }: { proposal: Proposal | null;
                 {usdt(proposal.amount)}
               </p>
             </div>
-            <Badge tone={PROP_TONE[proposal.state] ?? "neutral"}>{proposal.state}</Badge>
+            <Badge tone={PROP_TONE[proposal.state] ?? "neutral"}>{PROP_STATE_LABEL[proposal.state] ?? proposal.state}</Badge>
           </div>
 
           {/* Tally */}
@@ -176,7 +189,7 @@ function ProposalDetailModal({ proposal, onClose }: { proposal: Proposal | null;
             </div>
             <Progress value={proposal.quorumProgress} tone="info" className="mt-2" />
             <p className="mt-2 text-xs text-muted">
-              Cần {proposal.quorumPercent}% trọng số người ủng hộ tham gia.
+              Cần {proposal.quorumPercent}% trọng số người ủng hộ tán thành để được duyệt.
             </p>
           </div>
 
@@ -271,6 +284,39 @@ function ProposalCard({
     qc.invalidateQueries({ queryKey: qk.proposalVoters(address, proposal.onChainProposalId) });
   };
 
+  // After a vote/execute tx confirms on-chain, the indexer still needs a beat to write the result
+  // (the recorded vote, or the EXECUTED state) into the DB-cache the UI reads. While we wait, the
+  // relevant control shows a spinner and can't be pressed again; we poll until the DB catches up,
+  // then the UI resolves itself (vote → "đã bỏ phiếu", execute block self-hides) — no manual F5.
+  const [pending, setPending] = useState<null | "vote" | "execute">(null);
+  useEffect(() => {
+    if (!pending) return;
+    const synced =
+      (pending === "execute" && (proposal.chainState === "EXECUTED" || proposal.chainState === "FAIL")) ||
+      (pending === "vote" && !!myVote);
+    if (synced) {
+      setPending(null);
+      return;
+    }
+    let ticks = 0;
+    const id = setInterval(() => {
+      ticks += 1;
+      qc.invalidateQueries({ queryKey: qk.currentProposal(address) });
+      qc.invalidateQueries({ queryKey: qk.proposals(address) });
+      qc.invalidateQueries({ queryKey: qk.proposalVoters(address, proposal.onChainProposalId) });
+      qc.invalidateQueries({ queryKey: qk.campaign(address) });
+      if (ticks >= 40) {
+        // ~60s safety cap: stop polling and restore the controls so the user can retry / F5.
+        clearInterval(id);
+        setPending(null);
+      }
+    }, 1500);
+    return () => clearInterval(id);
+  }, [pending, proposal.chainState, myVote, address, proposal.onChainProposalId, qc]);
+
+  const awaitingVote = pending === "vote";
+  const awaitingExecute = pending === "execute";
+
   const vote = async (isFor: boolean) => {
     setDone(false);
     setModalOpen(true);
@@ -284,6 +330,7 @@ function ProposalCard({
         description: `Bỏ phiếu ${isFor ? "Tán thành" : "Phản đối"} việc giải ngân ${usdt(proposal.amount)} cho chiến dịch này.`,
       });
       setDone(true);
+      setPending("vote");
       refresh();
       toast.success("Đã ghi nhận phiếu bầu", `Bạn đã bỏ phiếu ${isFor ? "tán thành" : "phản đối"} đề xuất này.`);
     } catch (e) {
@@ -304,6 +351,7 @@ function ProposalCard({
         description: `Thực thi đề xuất đã được duyệt và giải ngân ${usdt(proposal.amount)} vào khoản nhận của bạn.`,
       });
       setDone(true);
+      setPending("execute");
       refresh();
       toast.success("Đã thực thi đề xuất", "Khoản tiền đã duyệt đã được giải ngân.");
     } catch (e) {
@@ -325,7 +373,7 @@ function ProposalCard({
             <h2 className="font-semibold tracking-tight text-fg">Đề xuất chi tiêu</h2>
           </div>
           <Badge tone={PROP_TONE[proposal.state] ?? "neutral"} dot={votingOpen}>
-            {proposal.state === "VOTING" ? "Đang bỏ phiếu" : proposal.state}
+            {PROP_STATE_LABEL[proposal.state] ?? proposal.state}
           </Badge>
         </div>
 
@@ -361,7 +409,7 @@ function ProposalCard({
           </div>
           <Progress value={proposal.quorumProgress} tone="neutral" className="mt-2" />
           <p className="mt-2 text-xs text-muted">
-            Cần {proposal.quorumPercent}% trọng số người ủng hộ tham gia.
+            Cần {proposal.quorumPercent}% trọng số người ủng hộ tán thành để được duyệt.
           </p>
         </div>
 
@@ -427,6 +475,12 @@ function ProposalCard({
                 )}
                 Bạn đã bỏ phiếu {myVote.isFor ? "Tán thành" : "Phản đối"} việc giải ngân này.
               </div>
+            ) : awaitingVote ? (
+              // Vote tx confirmed — waiting for the indexer to record it; then `myVote` resolves above.
+              <p className="flex items-center gap-2 text-sm text-muted">
+                <Spinner size={15} /> Đang ghi nhận phiếu bầu của bạn — giao diện sẽ tự cập nhật, không
+                cần tải lại trang.
+              </p>
             ) : (
               <>
                 <div className="grid grid-cols-2 gap-3">
@@ -445,25 +499,20 @@ function ProposalCard({
           </div>
         )}
 
-        {/* Creator: execute an approved proposal — only after the window closes (the contract's
-            finalize/withdraw revert before votingEnd). */}
-        {isCreator && isActive && isApproved && votingClosed && (
+        {/* Creator: execute an approved proposal. The contract resolves APPROVED early (the moment
+            FOR weight reaches the threshold) and executeProposal only checks state == APPROVED — it
+            does NOT require the voting window to have closed — so disbursement is available as soon
+            as the proposal is approved, even before endAt. */}
+        {isCreator && isActive && isApproved && (
           <div className="mt-5 border-t border-line pt-5">
-            <Button onClick={execute} className="w-full">
-              <Lightning size={17} weight="bold" /> Thực thi & giải ngân
+            <Button onClick={execute} className="w-full" loading={awaitingExecute}>
+              {!awaitingExecute && <Lightning size={17} weight="bold" />}
+              {awaitingExecute ? "Đang ghi nhận giải ngân…" : "Thực thi & giải ngân"}
             </Button>
             <p className="mt-2.5 text-xs text-muted">
-              Đề xuất đã được thông qua. Thực thi để giải ngân {usdt(proposal.amount)} vào khoản nhận của bạn.
-            </p>
-          </div>
-        )}
-
-        {/* Creator: approved early, but funds can only be released after voting closes. */}
-        {isCreator && isActive && isApproved && !votingClosed && (
-          <div className="mt-5 border-t border-line pt-5">
-            <p className="text-sm text-muted">
-              Đề xuất này đã đạt mức duyệt. Bạn có thể giải ngân {usdt(proposal.amount)} sau khi việc bỏ
-              phiếu kết thúc vào {formatDateTime(proposal.endAt)}.
+              {awaitingExecute
+                ? "Giao dịch đã ký xong. Hệ thống đang ghi nhận trên chuỗi — nút sẽ tự cập nhật khi hoàn tất, bạn không cần tải lại trang."
+                : `Đề xuất đã đạt mức duyệt${!votingClosed ? " trước hạn" : ""}. Có thể giải ngân ${usdt(proposal.amount)} vào khoản nhận của bạn ngay bây giờ.`}
             </p>
           </div>
         )}
@@ -509,33 +558,73 @@ function CreateProposal({
   const [amount, setAmount] = useState("");
   const [endAt, setEndAt] = useState("");
   const [doc, setDoc] = useState("");
-  const [docPinned, setDocPinned] = useState(false);
-  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [docFile, setDocFile] = useState<File | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [done, setDone] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Pin the spending-plan document to IPFS and use the returned CID as the on-chain reference,
-  // so donors can independently verify exactly what they voted to fund.
-  const uploadDoc = async (file: File) => {
-    setUploadingDoc(true);
-    try {
-      const res = await Media.upload(file);
-      const ref = res.cid ?? res.url;
-      setDoc(ref);
-      setDocPinned(!!res.cid);
-      toast.success("Đã ghim lên IPFS", res.cid ? `CID ${shortAddress(res.cid, 8, 6)}` : "Đã tải tài liệu lên.");
-    } catch (e) {
-      toast.error("Tải lên IPFS thất bại", errorMessage(e));
-    } finally {
-      setUploadingDoc(false);
+  // After the create tx confirms, the new proposal still needs to land in the DB-cache. Hold the
+  // submit button in a spinner state and wait until the latest proposal's on-chain id exceeds the one
+  // that existed before — then close the form so the panel reopens already showing it, no F5.
+  const { data: currentProposal } = useCurrentProposal(address);
+  const baselineIdRef = useRef<number>(-1);
+  const [awaitingSync, setAwaitingSync] = useState(false);
+  useEffect(() => {
+    if (!awaitingSync) return;
+    const latestId = currentProposal?.onChainProposalId ?? -1;
+    if (latestId > baselineIdRef.current) {
+      setAwaitingSync(false);
+      onCancel?.();
+      return;
     }
+    let ticks = 0;
+    const id = setInterval(() => {
+      ticks += 1;
+      qc.invalidateQueries({ queryKey: qk.currentProposal(address) });
+      qc.invalidateQueries({ queryKey: qk.proposals(address) });
+      qc.invalidateQueries({ queryKey: qk.campaign(address) });
+      if (ticks >= 40) {
+        // ~60s safety cap: give up waiting and reopen the panel; the reconciler will catch up.
+        clearInterval(id);
+        setAwaitingSync(false);
+        onCancel?.();
+      }
+    }, 1500);
+    return () => clearInterval(id);
+  }, [awaitingSync, currentProposal?.onChainProposalId, address, qc, onCancel]);
+
+  // Hold the picked spending-plan file in the browser only. It is pinned to IPFS just-in-time when
+  // the creator signs to create the proposal (see submit) — so a file that's picked and then
+  // abandoned never reaches IPFS. A pasted CID/URL is used as-is (already on IPFS).
+  const pickDoc = (file: File) => {
+    setDocFile(file);
+    setDoc(""); // a picked file takes precedence over a manually pasted CID
+    setFormError(null);
   };
 
-  // Spend bounds: 5–20% of the funding target (the contract caps the first at 10%).
-  const target = BigInt(campaign.fundingTarget || "0");
-  const min = (target * 5n) / 100n;
-  const max = (target * 20n) / 100n;
+  // Spend bounds mirror the contract: a % of fundedAmount (the raised total, frozen once ACTIVE),
+  // with the min/first/subsequent percentages resolved from the campaign's charity category + fund
+  // size (see withdrawPolicy). Basing this on fundedAmount + the category-aware first/subsequent split
+  // is what stops a valid-looking amount from reaching MetaMask only to revert on-chain.
+  const basis = BigInt(campaign.fundedAmount || campaign.fundingTarget || "0");
+  // First-tranche cap applies until the first disbursement (mirrors the contract's spentAmount gate) —
+  // a failed proposal spends nothing, so it doesn't consume the first-proposal allowance.
+  const isFirstProposal = BigInt(campaign.spentAmount || "0") === 0n;
+  const policy = withdrawPolicyFor(campaign.category, BigInt(campaign.fundingTarget || "0"));
+  const minPct = policy.minPct;
+  const maxPct = isFirstProposal ? policy.firstMaxPct : policy.maxPct;
+  const min = (basis * minPct) / 100n;
+  const max = (basis * maxPct) / 100n;
+
+  // Live parse of the entered amount so we can flag out-of-range and disable submit before the wallet.
+  const amountBaseLive = (() => {
+    try {
+      return amount.trim() ? BigInt(toBaseUnits(amount)) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const amountOutOfRange = amountBaseLive != null && (amountBaseLive < min || amountBaseLive > max);
 
   // Wallet datetime-local needs a value ≥ now + 24h; default to +25h, min +24h.
   const minEnd = useMemo(() => toLocalInput(Date.now() + 24 * 3600_000), []);
@@ -553,7 +642,8 @@ function CreateProposal({
     const amt = BigInt(amountBase);
     if (amt < min || amt > max) {
       setFormError(
-        `Số tiền phải nằm trong khoảng ${formatUsdt(min.toString())} đến ${formatUsdt(max.toString())} USDT (5–20% mục tiêu).`,
+        `Số tiền phải nằm trong khoảng ${formatUsdt(min.toString())}–${formatUsdt(max.toString())} USDT ` +
+          `(${minPct}–${maxPct}% số tiền đã gây quỹ${isFirstProposal ? `; đề xuất đầu tiên giới hạn ${policy.firstMaxPct}%` : ""}).`,
       );
       return;
     }
@@ -563,16 +653,29 @@ function CreateProposal({
       setFormError("Việc bỏ phiếu phải mở trong ít nhất 24 giờ.");
       return;
     }
-    if (!doc.trim()) {
-      setFormError("Thêm liên kết hoặc CID IPFS cho kế hoạch chi tiêu để người ủng hộ có thể xem xét.");
+    let docRef = doc.trim();
+    if (!docFile && !docRef) {
+      setFormError("Thêm liên kết/CID IPFS hoặc chọn tệp kế hoạch chi tiêu để người ủng hộ có thể xem xét.");
       return;
+    }
+
+    // Pin the picked plan to IPFS now — at submit/sign time, not when it was picked. If this fails,
+    // stop before opening the wallet so nothing is left half-done.
+    if (docFile) {
+      try {
+        const res = await Media.upload(docFile);
+        docRef = res.cid ?? res.url;
+      } catch (e) {
+        setFormError(errorMessage(e) || "Tải tài liệu lên IPFS thất bại.");
+        return;
+      }
     }
 
     setDone(false);
     setModalOpen(true);
     tx.reset();
     try {
-      const prep = await Creator.prepareProposal(address, [doc.trim()], amountBase, endIso);
+      const prep = await Creator.prepareProposal(address, [docRef], amountBase, endIso);
       await tx.run({
         main: prep,
         type: "proposal",
@@ -580,9 +683,12 @@ function CreateProposal({
         description: `Mở một đề xuất chi tiêu để giải ngân ${formatUsdt(amountBase)} USDT cho người ủng hộ bỏ phiếu.`,
       });
       setDone(true);
+      baselineIdRef.current = currentProposal?.onChainProposalId ?? -1; // pre-create id to detect the new one
+      setAwaitingSync(true);
       qc.invalidateQueries({ queryKey: qk.currentProposal(address) });
       toast.success("Đã tạo đề xuất", "Người ủng hộ giờ có thể bỏ phiếu cho lần giải ngân này.");
-      onCancel?.();
+      // The form stays open with a spinner until the new proposal is recorded; the await-sync effect
+      // then closes it so the panel reopens already showing the new proposal.
     } catch (e) {
       if (!tx.error) toast.error("Không thể tạo đề xuất", errorMessage(e));
     }
@@ -597,7 +703,8 @@ function CreateProposal({
         </div>
         <p className="mt-2 text-sm text-muted">
           Đề nghị giải ngân một khoản tiền để người ủng hộ bỏ phiếu. Cho phép: {formatUsdt(min.toString())}–
-          {formatUsdt(max.toString())} USDT (5–20% mục tiêu; đề xuất đầu tiên giới hạn ở 10%).
+          {formatUsdt(max.toString())} USDT ({minPct.toString()}–{maxPct.toString()}% số tiền đã gây quỹ
+          {isFirstProposal ? `; đề xuất đầu tiên giới hạn ở ${policy.firstMaxPct}%` : ""}).
         </p>
 
         <div className="mt-5 space-y-4">
@@ -608,8 +715,16 @@ function CreateProposal({
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="ví dụ: 100"
-              className="w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-line-strong"
+              className={`w-full rounded-xl border bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-line-strong ${
+                amountOutOfRange ? "border-danger" : "border-line"
+              }`}
             />
+            {amountOutOfRange && (
+              <span className="mt-1 block text-xs text-danger">
+                Ngoài khoảng cho phép {formatUsdt(min.toString())}–{formatUsdt(max.toString())} USDT
+                {isFirstProposal ? ` (đề xuất đầu tiên giới hạn ${policy.firstMaxPct}%)` : ""}.
+              </span>
+            )}
           </label>
 
           <label className="block">
@@ -631,37 +746,39 @@ function CreateProposal({
                 value={doc}
                 onChange={(e) => {
                   setDoc(e.target.value);
-                  setDocPinned(false);
+                  setDocFile(null);
                 }}
-                placeholder="CID IPFS, hoặc tải tệp lên →"
-                className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-line-strong"
+                disabled={!!docFile}
+                placeholder="Dán CID IPFS, hoặc chọn tệp →"
+                className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-line-strong disabled:opacity-50"
               />
               <label
-                title="Ghim một tài liệu lên IPFS"
+                title="Chọn một tài liệu (tải lên IPFS khi ký)"
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-sm text-muted transition-colors hover:border-line-strong hover:text-fg"
               >
-                {uploadingDoc ? <Spinner size={16} /> : <UploadSimple size={16} weight="bold" />}
-                <span>{uploadingDoc ? "Đang ghim…" : "Tải lên"}</span>
+                <UploadSimple size={16} weight="bold" />
+                <span>Chọn tệp</span>
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp,image/gif,application/pdf"
                   className="hidden"
-                  disabled={uploadingDoc}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) void uploadDoc(f);
+                    if (f) pickDoc(f);
                     e.target.value = "";
                   }}
                 />
               </label>
             </div>
-            {docPinned ? (
+            {docFile ? (
               <span className="mt-1 flex items-center gap-1 text-xs text-accent-text">
-                <CheckCircle size={13} weight="fill" /> Đã ghim lên IPFS — người ủng hộ có thể kiểm chứng tài liệu này.
+                <CheckCircle size={13} weight="fill" /> Đã chọn {docFile.name} — chỉ tải lên IPFS khi
+                bạn ký tạo đề xuất.
               </span>
             ) : (
               <span className="mt-1 block text-xs text-muted">
-                Tải lên một tệp PDF/hình ảnh để ghim lên IPFS, hoặc dán một CID có sẵn. Được lưu on-chain cùng đề xuất.
+                Chọn tệp PDF/hình ảnh (chỉ tải lên IPFS khi bạn ký), hoặc dán một CID có sẵn. Được lưu
+                on-chain cùng đề xuất.
               </span>
             )}
           </label>
@@ -670,14 +787,21 @@ function CreateProposal({
 
           <div className="flex gap-3">
             {onCancel && (
-              <Button variant="secondary" onClick={onCancel} className="flex-1">
+              <Button variant="secondary" onClick={onCancel} className="flex-1" disabled={awaitingSync}>
                 Hủy
               </Button>
             )}
-            <Button onClick={submit} className="flex-1">
-              <Plus size={17} weight="bold" /> Tạo đề xuất
+            <Button onClick={submit} className="flex-1" loading={awaitingSync} disabled={awaitingSync || amountOutOfRange}>
+              {!awaitingSync && <Plus size={17} weight="bold" />}
+              {awaitingSync ? "Đang ghi nhận đề xuất…" : "Tạo đề xuất"}
             </Button>
           </div>
+          {awaitingSync && (
+            <p className="mt-2.5 text-xs text-muted">
+              Giao dịch đã ký xong. Đang ghi nhận đề xuất — màn hình sẽ tự mở lại khi hoàn tất, bạn
+              không cần tải lại trang.
+            </p>
+          )}
         </div>
       </CardBody>
 

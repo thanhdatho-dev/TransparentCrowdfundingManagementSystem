@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowSquareOut, HandHeart, ShieldCheck } from "@phosphor-icons/react";
 import { useDonations } from "@/hooks/queries";
-import { formatUsdt, isTxHash, shortAddress, timeUntil, txUrl } from "@/lib/format";
+import { addressUrl, formatUsdt, isTxHash, shortAddress, timeUntil, txUrl } from "@/lib/format";
 import { Avatar } from "@/components/ui/Identity";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/States";
@@ -61,18 +61,22 @@ export function DonationsList({ address, chainId }: { address: string; chainId: 
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 text-xs text-faint transition-colors hover:text-accent-text"
                 >
-                  Receipt <ArrowSquareOut size={11} weight="bold" />
+                  Xem giao dịch <ArrowSquareOut size={11} weight="bold" />
                 </a>
               ) : (
-                // Backfilled from on-chain state by the reconciler — confirmed, but its tx receipt
-                // isn't indexed yet, so there's no hash to link. Show the verified state instead of
-                // a broken Etherscan link.
-                <span
-                  className="inline-flex items-center gap-1 text-xs text-faint"
-                  title="Confirmed on-chain. The transaction receipt link appears once the indexer catches up."
+                // Backfilled from on-chain state by the reconciler — confirmed, but its exact tx hash
+                // isn't event-indexed yet (the reconciler reads it via a view call, which can't return
+                // the original tx). Until the hash lands, link to the campaign's on-chain address page
+                // so the donation is still verifiable on the explorer instead of a dead label.
+                <a
+                  href={addressUrl(address, chainId)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-faint transition-colors hover:text-accent-text"
+                  title="Đã xác nhận on-chain. Liên kết giao dịch chính xác sẽ hiện khi bộ lập chỉ mục bắt kịp."
                 >
-                  On-chain <ShieldCheck size={11} weight="bold" />
-                </span>
+                  Xem on-chain <ShieldCheck size={11} weight="bold" />
+                </a>
               )}
             </div>
           </li>

@@ -13,5 +13,9 @@ namespace Application.DTOs.ModerationDTOs
         public bool CanAppeal { get; set; }
         /// <summary>The submitted appeal, if one exists yet.</summary>
         public AppealDto? Appeal { get; set; }
+
+        /// <summary>The donor reports that put this campaign under moderation — the accusations the
+        /// creator is defending against. Reporter identity is omitted; newest first.</summary>
+        public IReadOnlyList<ReportReasonDto> Reports { get; set; } = [];
     }
 }

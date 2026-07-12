@@ -25,6 +25,15 @@ namespace Infrastructure.Repositories
             _context.Proposals.AsNoTracking()
                 .FirstOrDefaultAsync(p => p.CampaignId == campaignId && p.OnChainProposalId == onChainId, ct);
 
+        public Task<Proposal?> GetForUpdateAsync(Guid campaignId, long onChainId, CancellationToken ct = default) =>
+            _context.Proposals.FirstOrDefaultAsync(p => p.CampaignId == campaignId && p.OnChainProposalId == onChainId, ct);
+
+        public async Task AddAsync(Proposal proposal, CancellationToken ct = default) =>
+            await _context.Proposals.AddAsync(proposal, ct).ConfigureAwait(false);
+
+        public async Task AddVoteAsync(Vote vote, CancellationToken ct = default) =>
+            await _context.Votes.AddAsync(vote, ct).ConfigureAwait(false);
+
         public async Task<IReadOnlyList<Vote>> ListVotesByProposalAsync(Guid proposalId, CancellationToken ct = default) =>
             await _context.Votes.AsNoTracking()
                 .Where(v => v.ProposalId == proposalId)

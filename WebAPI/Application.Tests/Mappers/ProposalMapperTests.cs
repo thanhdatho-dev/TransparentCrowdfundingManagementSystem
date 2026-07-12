@@ -6,15 +6,16 @@ using FluentAssertions;
 namespace Application.Tests.Mappers
 {
     /// <summary>
-    /// Covers the proposal effective-state + quorum mapping (ActivityMappers.ToDto), which mirrors
-    /// the campaign contract: quorum is met by PARTICIPATED weight (for + against) ≥ quorum% of the
-    /// snapshot, then it's APPROVED iff the approve share exceeds the 60% approval threshold. The
-    /// outcome resolves as soon as quorum is reached — not only after the voting window closes.
+    /// Covers the proposal effective-state + approval-progress mapping (ActivityMappers.ToDto), which
+    /// mirrors Campaign._syncProposalState: a proposal is APPROVED the instant FOR weight reaches the
+    /// threshold (quorumPercent% of fundedAmount); it FAILs once approval is unreachable
+    /// (fundedAmount − againstVotes &lt; required) or the window closes without approval. Against votes
+    /// never count toward approval — only toward the unreachable/FAIL condition.
     /// </summary>
     public class ProposalMapperTests
     {
-        private const int QuorumPercent = 60;        // required = snapshot * 60 / 100
-        private static readonly BigInteger Snapshot = 1000; // → quorum threshold = 600 (participation)
+        private const int QuorumPercent = 60;          // required = funded * 60 / 100 = 600
+        private static readonly BigInteger Funded = 1000;
 
         private static Proposal WithTally(BigInteger forVotes, BigInteger againstVotes, DateTime endAt)
         {
@@ -25,62 +26,66 @@ namespace Application.Tests.Mappers
         }
 
         [Fact]
-        public void QuorumReached_WithSupermajorityApprove_ResolvesApproved_BeforeDeadline()
+        public void ForVotesReachThreshold_ResolvesApproved_BeforeDeadline()
         {
-            // 600 participated == quorum; 100% approve > 60% → APPROVED even though voting is still open.
+            // forVotes 600 ≥ 600 required → APPROVED even though the voting window is still open.
             var p = WithTally(forVotes: 600, againstVotes: 0, endAt: DateTime.UtcNow.AddDays(2));
 
-            var dto = p.ToDto(QuorumPercent, Snapshot, DateTime.UtcNow);
+            var dto = p.ToDto(QuorumPercent, Funded, DateTime.UtcNow);
 
             dto.State.Should().Be("APPROVED");
             dto.ChainState.Should().Be("VOTING"); // raw state unchanged until on-chain finalize
+            dto.QuorumProgress.Should().Be(60);   // 600 FOR / 1000 funded = 60% share = the threshold
         }
 
         [Fact]
-        public void QuorumReached_AllAgainst_ResolvesFail_BeforeDeadline()
+        public void AllAgainst_ApprovalUnreachable_ResolvesFail()
         {
-            // The reported scenario: For 0 / Against 1000. Quorum met, 0% approve → FAIL immediately.
+            // For 0 / Against 1000: max possible forVotes (1000 − 1000 = 0) < 600 → FAIL immediately.
             var p = WithTally(forVotes: 0, againstVotes: 1000, endAt: DateTime.UtcNow.AddDays(2));
 
-            var dto = p.ToDto(QuorumPercent, Snapshot, DateTime.UtcNow);
+            var dto = p.ToDto(QuorumPercent, Funded, DateTime.UtcNow);
 
             dto.State.Should().Be("FAIL");
-            dto.QuorumProgress.Should().Be(100); // participation (1000) well past the 600 threshold
+            dto.QuorumProgress.Should().Be(0); // no FOR votes → 0% toward approval
         }
 
         [Fact]
-        public void QuorumReached_ApproveShareBelowThreshold_ResolvesFail()
+        public void AgainstMakesApprovalUnreachable_ResolvesFail()
         {
-            // 400/700 ≈ 57% approve — over quorum but under the 60% approval threshold → FAIL.
+            // Against 500: max forVotes = 1000 − 500 = 500 < 600 required → can never pass → FAIL.
+            var p = WithTally(forVotes: 0, againstVotes: 500, endAt: DateTime.UtcNow.AddDays(2));
+
+            p.ToDto(QuorumPercent, Funded, DateTime.UtcNow).State.Should().Be("FAIL");
+        }
+
+        [Fact]
+        public void BelowThreshold_StillReachable_WindowOpen_StaysVoting()
+        {
+            // For 400, Against 300: not yet approved (400 < 600) but still reachable
+            // (1000 − 300 = 700 ≥ 600) and the window is open → VOTING. (The old participation model
+            // wrongly resolved this to FAIL.)
             var p = WithTally(forVotes: 400, againstVotes: 300, endAt: DateTime.UtcNow.AddDays(2));
 
-            p.ToDto(QuorumPercent, Snapshot, DateTime.UtcNow).State.Should().Be("FAIL");
+            p.ToDto(QuorumPercent, Funded, DateTime.UtcNow).State.Should().Be("VOTING");
         }
 
         [Fact]
-        public void QuorumNotReached_WindowOpen_StaysVoting()
-        {
-            var p = WithTally(forVotes: 100, againstVotes: 100, endAt: DateTime.UtcNow.AddDays(2));
-
-            p.ToDto(QuorumPercent, Snapshot, DateTime.UtcNow).State.Should().Be("VOTING");
-        }
-
-        [Fact]
-        public void QuorumNotReached_WindowClosed_ResolvesFail()
+        public void BelowThreshold_WindowClosed_ResolvesFail()
         {
             var p = WithTally(forVotes: 100, againstVotes: 100, endAt: DateTime.UtcNow.AddDays(-1));
 
-            p.ToDto(QuorumPercent, Snapshot, DateTime.UtcNow).State.Should().Be("FAIL");
+            p.ToDto(QuorumPercent, Funded, DateTime.UtcNow).State.Should().Be("FAIL");
         }
 
         [Fact]
-        public void QuorumProgress_CountsParticipation_NotApprovalsOnly()
+        public void ApprovalShare_IsForVotesOverFunded_NotOverVotesCast()
         {
-            // All-against still drives quorum progress (the bug was using forVotes only → 0%).
-            var p = WithTally(forVotes: 0, againstVotes: 300, endAt: DateTime.UtcNow.AddDays(2));
+            // 300 FOR / 1000 funded = 30% share (compared to the 60% threshold). The 200 against votes
+            // do NOT change the approval share — it's against fundedAmount, not against total votes cast.
+            var p = WithTally(forVotes: 300, againstVotes: 200, endAt: DateTime.UtcNow.AddDays(2));
 
-            // 300 participated / 600 required = 50%.
-            p.ToDto(QuorumPercent, Snapshot, DateTime.UtcNow).QuorumProgress.Should().Be(50);
+            p.ToDto(QuorumPercent, Funded, DateTime.UtcNow).QuorumProgress.Should().Be(30);
         }
     }
 }

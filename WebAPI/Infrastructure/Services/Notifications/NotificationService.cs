@@ -26,7 +26,10 @@ namespace Infrastructure.Services.Notifications
         private readonly IEmailQueue _emailQueue;
         private readonly INotificationRealtime _realtime;
         private readonly ILogger<NotificationService> _logger;
+        // Email deep-links resolve against the donor app by default; admin notifications resolve against
+        // the admin app (its routes live on a different origin, e.g. :5174 in dev).
         private readonly string _clientBaseUrl;
+        private readonly string _adminBaseUrl;
 
         public NotificationService(
             IServiceScopeFactory scopeFactory,
@@ -40,10 +43,11 @@ namespace Infrastructure.Services.Notifications
             _realtime = realtime;
             _logger = logger;
             _clientBaseUrl = (config["Notifications:ClientBaseUrl"] ?? "http://localhost:5173").TrimEnd('/');
+            _adminBaseUrl = (config["Notifications:AdminBaseUrl"] ?? "http://localhost:5174").TrimEnd('/');
         }
 
         public Task NotifyAsync(IEnumerable<string> wallets, NotificationContent content, CancellationToken ct = default)
-            => FanOutAsync(Normalize(wallets), content, ct);
+            => FanOutAsync(Normalize(wallets), content, _clientBaseUrl, isAdmin: false, ct);
 
         public async Task NotifyCampaignDonorsAsync(
             Guid campaignId, NotificationContent content, string? excludeWallet = null, CancellationToken ct = default)
@@ -60,7 +64,7 @@ namespace Infrastructure.Services.Notifications
 
                 var exclude = excludeWallet?.ToLowerInvariant();
                 var recipients = Normalize(wallets).Where(w => w != exclude).ToList();
-                await FanOutAsync(recipients, content, ct).ConfigureAwait(false);
+                await FanOutAsync(recipients, content, _clientBaseUrl, isAdmin: false, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -76,7 +80,8 @@ namespace Infrastructure.Services.Notifications
                 var users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
                 var admins = await users.GetUsersInRoleAsync(AuthConstants.AdminRole).ConfigureAwait(false);
                 var wallets = Normalize(admins.Select(a => a.UserName).Where(n => !string.IsNullOrEmpty(n))!);
-                await FanOutAsync(wallets, content, ct).ConfigureAwait(false);
+                // Admin notifications deep-link into the admin app and use the admin-specific footer.
+                await FanOutAsync(wallets, content, _adminBaseUrl, isAdmin: true, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -90,7 +95,7 @@ namespace Infrastructure.Services.Notifications
                    .Distinct()
                    .ToList();
 
-        private async Task FanOutAsync(IReadOnlyList<string> wallets, NotificationContent content, CancellationToken ct)
+        private async Task FanOutAsync(IReadOnlyList<string> wallets, NotificationContent content, string baseUrl, bool isAdmin, CancellationToken ct)
         {
             if (wallets.Count == 0) return;
             try
@@ -119,7 +124,7 @@ namespace Infrastructure.Services.Notifications
                     await SafePushAsync(row.RecipientWallet, dto, ct).ConfigureAwait(false);
 
                     if (emailByWallet.TryGetValue(row.RecipientWallet, out var to))
-                        _emailQueue.Enqueue(new EmailMessage(to, content.Title, EmailTemplates.Render(content, _clientBaseUrl)));
+                        _emailQueue.Enqueue(new EmailMessage(to, content.Title, EmailTemplates.Render(content, baseUrl, isAdmin)));
                     // else: web3-only wallet with no confirmed email — in-app only, no error.
                 }
             }

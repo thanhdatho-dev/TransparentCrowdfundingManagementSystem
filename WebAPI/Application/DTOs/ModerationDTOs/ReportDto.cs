@@ -8,6 +8,8 @@ namespace Application.DTOs.ModerationDTOs
         public string? CampaignAddress { get; set; }
         public string ReporterWalletAddress { get; set; } = null!;
         public string Reason { get; set; } = null!;
+        /// <summary>Supporting-evidence URLs/CIDs (images or PDFs) attached by the reporter.</summary>
+        public List<string> Documents { get; set; } = [];
         public string Status { get; set; } = null!;
         public DateTime CreatedAt { get; set; }
     }

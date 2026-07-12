@@ -23,6 +23,30 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
     using Clones for address;
 
     /* -------------------------------------------------------------------------- */
+    /*                                    Types                                    */
+    /* -------------------------------------------------------------------------- */
+
+    /// @notice Charity categories. Ordinals MUST match the off-chain CampaignCategory enum
+    ///         (Medical=0, Education=1, DisasterRelief=2, Infrastructure=3, Hardship=4).
+    enum Category {
+        Medical,
+        Education,
+        DisasterRelief,
+        Infrastructure,
+        Hardship
+    }
+
+    /// @notice Per-proposal withdraw bounds (percentages of fundedAmount) applied to a campaign,
+    ///         chosen by (category, fund-size tier) at publish. `configured` distinguishes an owner
+    ///         override from an unset slot (which falls back to the built-in default table).
+    struct WithdrawPolicy {
+        uint8 minPct;
+        uint8 firstMaxPct;
+        uint8 maxPct;
+        bool configured;
+    }
+
+    /* -------------------------------------------------------------------------- */
     /*                                  Constants                                  */
     /* -------------------------------------------------------------------------- */
 
@@ -45,6 +69,17 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
     uint256 private constant MIN_QUORUM = 51;
     uint256 private constant MAX_QUORUM = 75;
 
+    /// @notice Fund-size tier cut-offs (by funding target, 6-decimal USDT). Below SMALL_MAX is the
+    ///         Small tier (0), below MEDIUM_MAX is Medium (1), otherwise Large (2). Larger funds get
+    ///         smaller per-tranche ceilings (proportionate oversight — see the withdraw policy table).
+    uint256 private constant TIER_SMALL_MAX = 10_000e6;
+    uint256 private constant TIER_MEDIUM_MAX = 100_000e6;
+
+    /// @notice Number of charity categories (must match Campaign category enum ordinals used off-chain).
+    uint8 private constant CATEGORY_COUNT = 5;
+    /// @notice Number of fund-size tiers.
+    uint8 private constant TIER_COUNT = 3;
+
     /* -------------------------------------------------------------------------- */
     /*                               State variables                              */
     /* -------------------------------------------------------------------------- */
@@ -64,12 +99,20 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
     /// @notice O(1) registry of campaigns deployed by this factory.
     mapping(address => bool) public isCampaign;
 
+    /// @notice Owner overrides of the withdraw policy, keyed by (category * TIER_COUNT + tier).
+    ///         An unset (or non-`configured`) slot falls back to {_defaultPolicy}.
+    mapping(uint256 => WithdrawPolicy) private withdrawPolicyOverride;
+
     /* -------------------------------------------------------------------------- */
     /*                                   Events                                    */
     /* -------------------------------------------------------------------------- */
 
-    /// @notice Emitted when a new campaign clone is published.
-    event CampaignPublished(address indexed campaign, address indexed creator, uint256 fundingTarget);
+    /// @notice Emitted when a new campaign clone is published. `category` is the creator-declared
+    ///         charity category (off-chain indexer cross-checks it against the admin-approved value).
+    event CampaignPublished(address indexed campaign, address indexed creator, uint256 fundingTarget, uint8 category);
+
+    /// @notice Emitted when the owner overrides the withdraw policy for a (category, tier) cell.
+    event WithdrawPolicySet(uint8 indexed category, uint8 indexed tier, uint8 minPct, uint8 firstMaxPct, uint8 maxPct);
 
     /// @notice Emitted when the platform owner bans a campaign.
     event CampaignBannedByPlatform(address indexed campaign, address indexed owner);
@@ -83,6 +126,8 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
     error CampaignNotFound();
     error InvalidAddress();
     error InvalidQuorum();
+    error InvalidCategory();
+    error InvalidPolicy();
 
     /* -------------------------------------------------------------------------- */
     /*                                  Modifiers                                  */
@@ -114,11 +159,14 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
     /* -------------------------------------------------------------------------- */
 
     /// @notice Publish a new campaign clone and deposit the 5% creator fee.
-    /// @dev Clone, fee transfer and initialize happen atomically — no front-run window.
+    /// @dev Clone, fee transfer and initialize happen atomically — no front-run window. The per-proposal
+    ///      withdraw bounds are resolved from the (category, fund-size tier) policy and locked into the
+    ///      clone here, so a campaign's disbursement rules are fixed and visible from publish.
     /// @param _fundingTarget The funding goal (>= 100 USDT).
     /// @param _endAt The funding deadline (between 24h and 90 days from now).
+    /// @param _category The charity category (0-4); selects the withdraw policy together with fund size.
     /// @return clone The address of the newly deployed campaign clone.
-    function publishCampaign(uint256 _fundingTarget, uint256 _endAt)
+    function publishCampaign(uint256 _fundingTarget, uint256 _endAt, uint8 _category)
         external
         whenNotPaused
         returns (address clone)
@@ -126,6 +174,10 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
         if (_fundingTarget < MIN_FUNDING_TARGET) revert InvalidFundingTarget();
         if (_endAt < block.timestamp + MIN_DURATION || _endAt > block.timestamp + MAX_DURATION)
             revert InvalidEndTime();
+        if (_category >= CATEGORY_COUNT) revert InvalidCategory();
+
+        // Resolve the withdraw bounds for this campaign's category + fund-size tier.
+        (uint8 minPct, uint8 firstMaxPct, uint8 maxPct) = _resolvePolicy(_category, _tierFor(_fundingTarget));
 
         clone = campaignImplementation.clone();
 
@@ -140,13 +192,52 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
             depositFee,
             _fundingTarget,
             _endAt,
-            quorumPercent
+            quorumPercent,
+            minPct,
+            firstMaxPct,
+            maxPct
         );
 
         campaignList.push(Campaign(clone));
         isCampaign[clone] = true;
 
-        emit CampaignPublished(clone, msg.sender, _fundingTarget);
+        emit CampaignPublished(clone, msg.sender, _fundingTarget, _category);
+    }
+
+    /* -------------------------------------------------------------------------- */
+    /*                              Withdraw policy                                */
+    /* -------------------------------------------------------------------------- */
+
+    /// @notice Override the withdraw policy for one (category, tier) cell. Owner only.
+    /// @dev Applies only to campaigns published AFTER this call — existing clones keep the bounds
+    ///      they locked at publish. Percentages must satisfy 0 < min <= first,max <= 100.
+    function setWithdrawPolicy(uint8 category, uint8 tier, uint8 minPct, uint8 firstMaxPct, uint8 maxPct)
+        external
+        onlyOwner
+    {
+        if (category >= CATEGORY_COUNT || tier >= TIER_COUNT) revert InvalidCategory();
+        if (minPct == 0 || minPct > firstMaxPct || minPct > maxPct || firstMaxPct > 100 || maxPct > 100)
+            revert InvalidPolicy();
+
+        withdrawPolicyOverride[uint256(category) * TIER_COUNT + tier] =
+            WithdrawPolicy(minPct, firstMaxPct, maxPct, true);
+        emit WithdrawPolicySet(category, tier, minPct, firstMaxPct, maxPct);
+    }
+
+    /// @notice The effective withdraw policy for a (category, tier): an owner override if set,
+    ///         otherwise the built-in default. Lets the backend/frontend mirror the on-chain rule.
+    function getWithdrawPolicy(uint8 category, uint8 tier)
+        external
+        view
+        returns (uint8 minPct, uint8 firstMaxPct, uint8 maxPct)
+    {
+        if (category >= CATEGORY_COUNT || tier >= TIER_COUNT) revert InvalidCategory();
+        return _resolvePolicy(category, tier);
+    }
+
+    /// @notice The fund-size tier (0 Small / 1 Medium / 2 Large) for a funding target.
+    function tierFor(uint256 fundingTarget) external pure returns (uint8) {
+        return _tierFor(fundingTarget);
     }
 
     /// @notice Ban a campaign (returns its funds to donors). Owner only.
@@ -173,6 +264,61 @@ contract CrowdFundingPlatform is Ownable2Step, Pausable {
     /// @notice Total number of published campaigns.
     function getCampaignCount() external view returns (uint256) {
         return campaignList.length;
+    }
+
+    /* -------------------------------------------------------------------------- */
+    /*                         Withdraw policy (internal)                          */
+    /* -------------------------------------------------------------------------- */
+
+    function _tierFor(uint256 fundingTarget) internal pure returns (uint8) {
+        if (fundingTarget < TIER_SMALL_MAX) return 0;   // Small
+        if (fundingTarget < TIER_MEDIUM_MAX) return 1;  // Medium
+        return 2;                                       // Large
+    }
+
+    /// @dev Owner override if configured, else the built-in default table.
+    function _resolvePolicy(uint8 category, uint8 tier)
+        internal
+        view
+        returns (uint8 minPct, uint8 firstMaxPct, uint8 maxPct)
+    {
+        WithdrawPolicy memory o = withdrawPolicyOverride[uint256(category) * TIER_COUNT + tier];
+        if (o.configured) return (o.minPct, o.firstMaxPct, o.maxPct);
+        return _defaultPolicy(category, tier);
+    }
+
+    /// @dev Built-in disbursement policy matrix. `minPct` is per size tier (anti-dust); `firstMaxPct` /
+    ///      `maxPct` are per (category, tier). Urgent categories front-load (first > subsequent);
+    ///      infrastructure/education back-load; every category shrinks as the fund grows.
+    ///      Tiers: 0 Small (<10k) · 1 Medium (<100k) · 2 Large (>=100k).
+    function _defaultPolicy(uint8 category, uint8 tier)
+        internal
+        pure
+        returns (uint8 minPct, uint8 firstMaxPct, uint8 maxPct)
+    {
+        minPct = tier == 0 ? 5 : (tier == 1 ? 3 : 2);
+
+        if (category == uint8(Category.Medical)) {
+            if (tier == 0) { firstMaxPct = 40; maxPct = 35; }
+            else if (tier == 1) { firstMaxPct = 30; maxPct = 25; }
+            else { firstMaxPct = 20; maxPct = 20; }
+        } else if (category == uint8(Category.Education)) {
+            if (tier == 0) { firstMaxPct = 25; maxPct = 30; }
+            else if (tier == 1) { firstMaxPct = 20; maxPct = 25; }
+            else { firstMaxPct = 15; maxPct = 20; }
+        } else if (category == uint8(Category.DisasterRelief)) {
+            if (tier == 0) { firstMaxPct = 50; maxPct = 40; }
+            else if (tier == 1) { firstMaxPct = 35; maxPct = 30; }
+            else { firstMaxPct = 25; maxPct = 20; }
+        } else if (category == uint8(Category.Infrastructure)) {
+            if (tier == 0) { firstMaxPct = 15; maxPct = 25; }
+            else if (tier == 1) { firstMaxPct = 12; maxPct = 20; }
+            else { firstMaxPct = 10; maxPct = 15; }
+        } else { // Hardship
+            if (tier == 0) { firstMaxPct = 30; maxPct = 30; }
+            else if (tier == 1) { firstMaxPct = 25; maxPct = 25; }
+            else { firstMaxPct = 20; maxPct = 15; }
+        }
     }
 
     /// @notice Paginated list of campaign clones.

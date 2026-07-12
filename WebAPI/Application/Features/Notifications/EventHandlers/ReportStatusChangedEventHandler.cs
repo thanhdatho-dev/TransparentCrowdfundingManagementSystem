@@ -24,10 +24,10 @@ namespace Application.Features.Notifications.EventHandlers
         {
             var message = e.Status switch
             {
-                ReportStatus.REVIEWING => $"An admin is now reviewing your report on \"{e.CampaignTitle}\". We'll let you know the outcome.",
-                ReportStatus.RESOLVED => $"Your report on \"{e.CampaignTitle}\" has been resolved. Thank you for helping keep Cairn safe.",
-                ReportStatus.REJECTED => $"After review, your report on \"{e.CampaignTitle}\" was not actioned. Thanks for flagging it.",
-                _ => $"The status of your report on \"{e.CampaignTitle}\" was updated to {e.Status}."
+                ReportStatus.REVIEWING => $"Quản trị viên đang xem xét báo cáo của bạn về \"{e.CampaignTitle}\". Chúng tôi sẽ thông báo kết quả.",
+                ReportStatus.RESOLVED => $"Báo cáo của bạn về \"{e.CampaignTitle}\" đã được xử lý. Cảm ơn bạn đã góp phần giữ Cairn an toàn.",
+                ReportStatus.REJECTED => $"Sau khi xem xét, báo cáo của bạn về \"{e.CampaignTitle}\" không được xử lý. Cảm ơn bạn đã phản ánh.",
+                _ => $"Trạng thái báo cáo của bạn về \"{e.CampaignTitle}\" đã được cập nhật."
             };
 
             var campaign = await _campaigns.GetByIdAsync(e.CampaignId, ct).ConfigureAwait(false);
@@ -37,7 +37,7 @@ namespace Application.Features.Notifications.EventHandlers
                 [e.ReporterWallet],
                 new NotificationContent(
                     NotificationType.ReportStatusChanged,
-                    "Update on your report",
+                    "Cập nhật về báo cáo của bạn",
                     message,
                     Link: link,
                     Metadata: new { reportId = e.ReportId, status = e.Status.ToString() }),

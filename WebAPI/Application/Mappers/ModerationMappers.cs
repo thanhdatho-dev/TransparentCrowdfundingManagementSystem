@@ -30,6 +30,16 @@ namespace Application.Mappers
             CampaignAddress = r.Campaign?.OnChainAddress,
             ReporterWalletAddress = r.ReporterWalletAddress,
             Reason = r.Reason,
+            Documents = DeserializeDocuments(r.DocumentsJson),
+            Status = r.Status.ToString(),
+            CreatedAt = r.CreatedAt
+        };
+
+        /// <summary>Anonymized report view for the creator's appeal — accusation only, no reporter.</summary>
+        public static ReportReasonDto ToReasonDto(this Report r) => new()
+        {
+            Reason = r.Reason,
+            Documents = DeserializeDocuments(r.DocumentsJson),
             Status = r.Status.ToString(),
             CreatedAt = r.CreatedAt
         };

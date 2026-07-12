@@ -16,9 +16,9 @@ namespace Application.Features.Notifications.EventHandlers
         public Task Handle(CampaignPendingReviewEvent e, CancellationToken ct) =>
             _notifications.NotifyAdminsAsync(new NotificationContent(
                 NotificationType.CampaignPendingReview,
-                "New campaign awaiting review",
-                $"\"{e.Title}\" was submitted for approval and is waiting in the review queue.",
-                Link: null,
+                "Có chiến dịch mới chờ duyệt",
+                $"\"{e.Title}\" vừa được gửi để phê duyệt và đang chờ trong hàng đợi kiểm duyệt.",
+                Link: $"/queue/{e.CampaignId}", // admin campaign-review page
                 Metadata: new { campaignId = e.CampaignId }), ct);
     }
 }

@@ -16,9 +16,9 @@ namespace Application.Features.Notifications.EventHandlers
         public Task Handle(AppealSubmittedEvent e, CancellationToken ct) =>
             _notifications.NotifyAdminsAsync(new NotificationContent(
                 NotificationType.AppealSubmitted,
-                "New appeal submitted",
-                $"The creator of \"{e.CampaignTitle}\" submitted an appeal. Review it and accept or reject.",
-                Link: null,
+                "Có kháng nghị mới",
+                $"Người tạo \"{e.CampaignTitle}\" đã gửi kháng nghị. Hãy xem xét để chấp nhận hoặc từ chối.",
+                Link: $"/appeals/{e.AppealId}", // admin appeal-detail page
                 Metadata: new { appealId = e.AppealId, campaignId = e.CampaignId }), ct);
     }
 }

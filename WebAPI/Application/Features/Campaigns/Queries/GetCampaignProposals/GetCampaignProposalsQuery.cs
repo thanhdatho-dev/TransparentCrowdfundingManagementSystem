@@ -25,7 +25,7 @@ namespace Application.Features.Campaigns.Queries.GetCampaignProposals
 
             var proposals = await _uow.Proposals.ListByCampaignAsync(campaign.Id, ct);
             var now = DateTime.UtcNow;
-            return proposals.Select(p => p.ToDto(campaign.QuorumPercent, campaign.Snapshot, now)).ToList();
+            return proposals.Select(p => p.ToDto(campaign.QuorumPercent, campaign.FundedAmount, now)).ToList();
         }
     }
 }

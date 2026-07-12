@@ -4,6 +4,7 @@ using Application.Interfaces.Blockchain;
 using Application.Tests.TestHelpers;
 using Domain.Constants;
 using Domain.Entities;
+using Domain.Enums;
 using Domain.Exceptions.DomainExceptions;
 using Domain.Interfaces.Repositories;
 using FluentAssertions;
@@ -54,6 +55,22 @@ namespace Application.Tests.Features.Campaigns.Commands.PrepareVote
             var act = () => _sut.Handle(new PrepareVoteCommand(CampaignBuilder.Clone, 1, CampaignBuilder.Donor, true), CancellationToken.None);
 
             await act.Should().ThrowAsync<BusinessRuleViolationException>().Where(e => e.ErrorCode == ErrorCodes.AlreadyExists);
+        }
+
+        [Fact]
+        public async Task Handle_ProposalNoLongerVoting_ThrowsBusinessRule()
+        {
+            var campaign = CampaignBuilder.Published();
+            var proposal = Proposal.Index(campaign.Id, 1, 100, DateTime.UtcNow, DateTime.UtcNow.AddDays(1), "[]");
+            proposal.Id = Guid.NewGuid();
+            proposal.SetState(ProposalState.APPROVED); // voting closed
+
+            _uow.Setup(x => x.Campaigns.GetByAddressAsync(CampaignBuilder.Clone, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
+            _uow.Setup(x => x.Proposals.GetByCampaignAndOnChainIdAsync(campaign.Id, 1, It.IsAny<CancellationToken>())).ReturnsAsync(proposal);
+
+            var act = () => _sut.Handle(new PrepareVoteCommand(CampaignBuilder.Clone, 1, CampaignBuilder.Donor, true), CancellationToken.None);
+
+            await act.Should().ThrowAsync<BusinessRuleViolationException>().Where(e => e.ErrorCode == ErrorCodes.InvalidCampaignStatus);
         }
 
         [Fact]

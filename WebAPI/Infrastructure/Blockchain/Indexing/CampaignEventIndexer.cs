@@ -86,6 +86,14 @@ namespace Infrastructure.Blockchain.Indexing
                     continue;
                 }
                 campaign.IndexPublished(log.Event.FundingTarget, BlockNumber(log));
+
+                // Anti-spoof: the creator declares the category in the publish tx, which selects the
+                // on-chain withdraw policy. If it differs from the admin-approved category, the creator
+                // may have published under a more lenient policy — surface it for admin review.
+                if (log.Event.Category != (byte)campaign.Category)
+                    _logger.LogWarning(
+                        "CampaignPublished category mismatch for {Addr}: on-chain={OnChain}, approved={Approved}",
+                        log.Event.Campaign, log.Event.Category, campaign.Category);
             }
             await _context.SaveChangesAsync(ct).ConfigureAwait(false);
         }
@@ -125,8 +133,8 @@ namespace Infrastructure.Blockchain.Indexing
                 // #1 (web3) → creator + all donors.
                 var content = new NotificationContent(
                     NotificationType.CampaignStateChanged,
-                    "Campaign status changed",
-                    $"\"{Name(c)}\" is now {state}.",
+                    "Trạng thái chiến dịch thay đổi",
+                    $"Chiến dịch \"{Name(c)}\" {StateVi(state)}.",
                     Link: $"/campaigns/{c.OnChainAddress}",
                     Metadata: new { address = c.OnChainAddress, state });
                 await _notifications.NotifyCampaignDonorsAsync(c.Id, content, c.CreatorWalletAddress, ct).ConfigureAwait(false);
@@ -188,8 +196,8 @@ namespace Infrastructure.Blockchain.Indexing
                 // #5 → donors: the proposal's state changed.
                 await _notifications.NotifyCampaignDonorsAsync(campaign.Id, new NotificationContent(
                     NotificationType.ProposalStateChanged,
-                    "Proposal update",
-                    $"A spending proposal on \"{Name(campaign)}\" is now {proposal.State}.",
+                    "Cập nhật đề xuất",
+                    $"Một đề xuất chi tiêu trên \"{Name(campaign)}\" {ProposalStateVi(proposal.State)}.",
                     Link: $"/campaigns/{campaign.OnChainAddress}",
                     Metadata: new { address = campaign.OnChainAddress, proposalId = proposal.OnChainProposalId, state = proposal.State.ToString() }),
                     excludeWallet: null, ct).ConfigureAwait(false);
@@ -331,7 +339,29 @@ namespace Infrastructure.Blockchain.Indexing
         // A human label for notifications — the linked metadata title, or a short address fallback.
         private static string Name(Campaign c) =>
             !string.IsNullOrWhiteSpace(c.Title) ? c.Title
-            : c.OnChainAddress is { Length: > 10 } a ? $"{a[..6]}…{a[^4..]}" : "your campaign";
+            : c.OnChainAddress is { Length: > 10 } a ? $"{a[..6]}…{a[^4..]}" : "chiến dịch của bạn";
+
+        // Vietnamese phrasing for the on-chain campaign state inside the notification sentence.
+        private static string StateVi(string state) => state switch
+        {
+            "FUNDING" => "đang gây quỹ",
+            "ACTIVE" => "đang hoạt động",
+            "FAIL" => "đã gây quỹ thất bại",
+            "BANNED" => "đã bị cấm",
+            "COMPLETED" => "đã hoàn thành",
+            "EXPIRED" => "đã hết hạn",
+            _ => "vừa thay đổi trạng thái"
+        };
+
+        // Vietnamese phrasing for a proposal's state inside the notification sentence.
+        private static string ProposalStateVi(ProposalState s) => s switch
+        {
+            ProposalState.VOTING => "đang được bỏ phiếu",
+            ProposalState.APPROVED => "đã được duyệt",
+            ProposalState.FAIL => "không đạt",
+            ProposalState.EXECUTED => "đã được giải ngân",
+            _ => "vừa thay đổi trạng thái"
+        };
 
         private static BlockParameter Block(long n) => new((ulong)n);
         private static double Progress(BigInteger funded, BigInteger target)

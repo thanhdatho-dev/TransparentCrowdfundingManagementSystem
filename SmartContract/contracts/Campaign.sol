@@ -61,23 +61,6 @@ contract Campaign is ICampaign, ReentrancyGuard, Initializable {
     /// @dev COMPLETED is reachable in ~6 max-size proposals; 50 is ample headroom.
     uint256 private constant MAX_PROPOSALS = 50;
 
-    /// @notice Maximum proposal withdraw as a percentage of fundedAmount.
-    /// @dev Rationale: a hard 20% ceiling forces the creator to release funds
-    ///      incrementally, each tranche re-approved by donors. This caps the blast
-    ///      radius of any single malicious/erroneous proposal.
-    uint8 private constant MAX_WITHDRAW_THRESHOLD = 20;
-
-    /// @notice Minimum proposal withdraw as a percentage of fundedAmount.
-    /// @dev Rationale: a 5% floor prevents spamming dust proposals that would grief
-    ///      donors with constant voting and inflate the proposal array.
-    uint8 private constant MIN_WITHDRAW_THRESHOLD = 5;
-
-    /// @notice Maximum withdraw percentage for the very first proposal.
-    /// @dev Rationale: the first release is capped tighter (10%) so the creator must
-    ///      demonstrate early progress before gaining access to larger tranches —
-    ///      a cheap, effective brake on first-withdrawal rug pulls.
-    uint8 private constant MAX_FIRST_WITHDRAW_THRESHOLD = 10;
-
     /* -------------------------------------------------------------------------- */
     /*                               State variables                              */
     /* -------------------------------------------------------------------------- */
@@ -109,6 +92,16 @@ contract Campaign is ICampaign, ReentrancyGuard, Initializable {
     /// @notice "For" votes (as a % of fundedAmount) required to approve a proposal.
     uint256 public quorumPercent;
 
+    /// @notice Per-proposal withdraw bounds as percentages of fundedAmount, set once at
+    ///         initialize from the platform's category + fund-size policy table. Immutable
+    ///         for the life of the campaign (locked at publish; donors know the rules upfront).
+    ///  - minWithdrawPct: floor per tranche (anti-dust).
+    ///  - firstMaxWithdrawPct: ceiling until the FIRST successful disbursement (usually tighter).
+    ///  - maxWithdrawPct: ceiling for every proposal after the first disbursement.
+    uint8 public minWithdrawPct;
+    uint8 public firstMaxWithdrawPct;
+    uint8 public maxWithdrawPct;
+
     IERC20 public usdt;
 
     DonatingRecord[] private donatingRecord;
@@ -137,15 +130,30 @@ contract Campaign is ICampaign, ReentrancyGuard, Initializable {
     /// @param _fundingTarget The funding goal.
     /// @param _endAt The funding deadline.
     /// @param _quorumPercent Approval threshold as a percentage of fundedAmount.
+    /// @param _minWithdrawPct Per-tranche withdraw floor (% of fundedAmount).
+    /// @param _firstMaxWithdrawPct Withdraw ceiling for the first proposal (% of fundedAmount).
+    /// @param _maxWithdrawPct Withdraw ceiling for subsequent proposals (% of fundedAmount).
     function initialize(
         address _usdt,
         address _creator,
         uint256 _creatorFee,
         uint256 _fundingTarget,
         uint256 _endAt,
-        uint256 _quorumPercent
+        uint256 _quorumPercent,
+        uint8 _minWithdrawPct,
+        uint8 _firstMaxWithdrawPct,
+        uint8 _maxWithdrawPct
     ) external initializer {
         if (_usdt == address(0) || _creator == address(0)) revert InvalidAddress();
+        // Defence-in-depth: the factory resolves these from a validated policy, but reject a
+        // nonsensical set outright (zero floor, floor above a ceiling, or any bound over 100%).
+        if (
+            _minWithdrawPct == 0 ||
+            _minWithdrawPct > _firstMaxWithdrawPct ||
+            _minWithdrawPct > _maxWithdrawPct ||
+            _firstMaxWithdrawPct > 100 ||
+            _maxWithdrawPct > 100
+        ) revert InvalidWithdrawPolicy();
 
         factory = msg.sender;
         creator = _creator;
@@ -155,6 +163,9 @@ contract Campaign is ICampaign, ReentrancyGuard, Initializable {
         startAt = block.timestamp;
         endAt = _endAt;
         quorumPercent = _quorumPercent;
+        minWithdrawPct = _minWithdrawPct;
+        firstMaxWithdrawPct = _firstMaxWithdrawPct;
+        maxWithdrawPct = _maxWithdrawPct;
         usdt = IERC20(_usdt);
     }
 
@@ -267,14 +278,17 @@ contract Campaign is ICampaign, ReentrancyGuard, Initializable {
                 revert CurrentProposalStillWorking();
         }
 
-        // First proposal capped at 10%; subsequent proposals at 20%.
-        uint256 maxProposalWithdraw = (proposals.length == 0)
-            ? _maxProposalWithdraw(MAX_FIRST_WITHDRAW_THRESHOLD)
-            : _maxProposalWithdraw(MAX_WITHDRAW_THRESHOLD);
+        // The tighter first-tranche cap (firstMaxWithdrawPct) applies until the first SUCCESSFUL
+        // disbursement — gated on spentAmount, not proposals.length, so a proposal that failed (and
+        // therefore disbursed nothing) does not consume the first-proposal allowance. Once anything has
+        // been spent, subsequent proposals use maxWithdrawPct. Percentages set per category + fund size.
+        uint256 maxProposalWithdraw = (spentAmount == 0)
+            ? _maxProposalWithdraw(firstMaxWithdrawPct)
+            : _maxProposalWithdraw(maxWithdrawPct);
         uint256 minProposalWithdraw = _minProposalWithdraw();
 
         if (amount < minProposalWithdraw || amount > maxProposalWithdraw)
-            revert WithdrawAmountOutOfRange5To20Percent();
+            revert WithdrawAmountOutOfRange();
 
         // Voting window must be at least 24h.
         if (_endAt <= block.timestamp + MIN_PROPOSAL_ENDTIME)
@@ -362,12 +376,29 @@ contract Campaign is ICampaign, ReentrancyGuard, Initializable {
     /// @inheritdoc ICampaign
     /// @dev Owner safety valve. Distributes the snapshot balance proportionally to
     ///      donors via {withdraw}; the owner never receives campaign funds.
-    function banned() external onlyFactory {
+    ///
+    ///      Fee-deposit handling depends on the lifecycle stage at ban time:
+    ///        - FUNDING (campaign never activated): the creator's fee deposit is RETURNED to the
+    ///          creator and excluded from the snapshot, so donors reclaim exactly their donations
+    ///          and nothing more. Otherwise a banned funding campaign would refund each donor their
+    ///          donation PLUS a pro-rata slice of the deposit — a guaranteed profit that turns
+    ///          reporting into a "report-to-earn" lever (donate, spam reports to force a ban, profit).
+    ///        - ACTIVE: the deposit is forfeited to donors (folded into the snapshot) as a misconduct
+    ///          penalty against a creator who already gained access to spending.
+    function banned() external nonReentrant onlyFactory {
         if (
             state == CampaignState.BANNED ||
             state == CampaignState.COMPLETED ||
             state == CampaignState.EXPIRED
         ) revert CannotExecuteInCurrentState();
+
+        if (state == CampaignState.FUNDING && creatorFee > 0) {
+            uint256 fee = creatorFee;
+            creatorFee = 0; // Effects before interaction.
+            usdt.safeTransfer(creator, fee);
+            emit CreatorFeeRefunded(address(this), creator, fee);
+        }
+
         snapshot = usdt.balanceOf(address(this));
         state = CampaignState.BANNED;
         emit CampaignBanned(address(this), creator);
@@ -510,7 +541,7 @@ contract Campaign is ICampaign, ReentrancyGuard, Initializable {
     }
 
     function _minProposalWithdraw() private view returns (uint256) {
-        return (fundedAmount * MIN_WITHDRAW_THRESHOLD) / 100;
+        return (fundedAmount * minWithdrawPct) / 100;
     }
 
     function _maxProposalWithdraw(uint8 threshold) private view returns (uint256) {

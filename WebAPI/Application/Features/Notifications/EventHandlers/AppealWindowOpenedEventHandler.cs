@@ -18,9 +18,9 @@ namespace Application.Features.Notifications.EventHandlers
                 [e.CreatorWallet],
                 new NotificationContent(
                     NotificationType.AppealWindowOpened,
-                    "Your campaign is under review — you can appeal",
-                    $"\"{e.Title}\" was reported and is under review. Submit an appeal before " +
-                    $"{e.Deadline:yyyy-MM-dd HH:mm} UTC, otherwise it may be suspended and donors refunded.",
+                    "Chiến dịch của bạn đang bị kiểm duyệt — bạn có thể kháng nghị",
+                    $"\"{e.Title}\" đã bị báo cáo và đang được xem xét. Hãy gửi kháng nghị trước " +
+                    $"{e.Deadline:dd/MM/yyyy HH:mm} UTC, nếu không chiến dịch có thể bị tạm ẩn và hoàn tiền cho người ủng hộ.",
                     Link: "/creator/appeals",
                     Metadata: new { campaignId = e.CampaignId, deadline = e.Deadline }),
                 ct);

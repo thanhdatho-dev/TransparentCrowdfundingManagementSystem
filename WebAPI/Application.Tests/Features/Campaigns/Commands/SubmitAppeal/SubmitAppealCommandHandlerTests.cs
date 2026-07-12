@@ -33,6 +33,21 @@ namespace Application.Tests.Features.Campaigns.Commands.SubmitAppeal
         }
 
         [Fact]
+        public async Task Handle_Suspended_AddsAppeal()
+        {
+            // A directly-suspended campaign (no appeal window was ever opened) is still contestable.
+            var campaign = CampaignBuilder.Published();
+            campaign.Suspend("admin");
+            _uow.Setup(x => x.Campaigns.GetByAddressAsync(CampaignBuilder.Clone, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
+            _uow.Setup(x => x.Moderation.AppealExistsForCampaignAsync(campaign.Id, It.IsAny<CancellationToken>())).ReturnsAsync(false);
+
+            var result = await _sut.Handle(new SubmitAppealCommand(CampaignBuilder.Clone, CampaignBuilder.Creator, "please unhide"), CancellationToken.None);
+
+            result.Content.Should().Be("please unhide");
+            _uow.Verify(x => x.Moderation.AddAppealAsync(It.IsAny<Appeal>()), Times.Once);
+        }
+
+        [Fact]
         public async Task Handle_DuplicateAppeal_ThrowsBusinessRule()
         {
             var campaign = CampaignBuilder.Published();

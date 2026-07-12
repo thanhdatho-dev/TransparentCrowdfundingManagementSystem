@@ -150,6 +150,7 @@ export interface Report {
   campaignAddress: string | null;
   reporterWalletAddress: string;
   reason: string;
+  documents: string[];
   status: string;
   createdAt: string;
 }
@@ -166,6 +167,14 @@ export interface Appeal {
   appealDeadline: string | null;
 }
 
+// A donor report shown to the creator during their appeal — accusation only, reporter omitted.
+export interface ReportReason {
+  reason: string;
+  documents: string[];
+  status: string;
+  createdAt: string;
+}
+
 // One row on the creator's appeal page: a campaign open for appeal (or with a past appeal).
 export interface AppealCase {
   campaignId: string;
@@ -175,6 +184,7 @@ export interface AppealCase {
   appealDeadline: string | null;
   canAppeal: boolean;
   appeal: Appeal | null;
+  reports: ReportReason[];
 }
 
 export interface UserAccount {

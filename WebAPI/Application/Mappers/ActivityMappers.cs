@@ -34,19 +34,15 @@ namespace Application.Mappers
             TxHash = v.TxHash
         };
 
-        // Mirror the campaign contract's governance constants (Campaign.sol):
-        //   quorumRequired = snapshot * quorumPercent / 100   (measured against PARTICIPATED weight)
-        //   passed         = approveShareBp > APPROVAL_THRESHOLD_BP   (approve must exceed 60%)
-        private const int ApprovalThresholdBp = 6_000; // Campaign.APPROVAL_THRESHOLD_BP
-        private const int BasisPoints = 10_000;        // Campaign.BASIS_POINTS
-
         /// <summary>
-        /// Maps a proposal + the campaign's quorum context. Quorum progress is total PARTICIPATION
-        /// (for + against) against the threshold — matching the contract, where quorum is met by
-        /// participated weight, not approvals alone. <paramref name="utcNow"/> only matters for a
-        /// quorum that's never reached (a closed window then resolves to FAIL).
+        /// Maps a proposal + the campaign's voting context. The approval threshold and progress are
+        /// measured against <paramref name="fundedAmount"/> — the total donated weight that votes are
+        /// weighted by — exactly as the contract's <c>_forVotesRequired = fundedAmount * quorumPercent
+        /// / 100</c>. (NOT the balance snapshot, which also holds the creator's deposit fee and shrinks
+        /// as proposals execute.) <paramref name="utcNow"/> only matters for a proposal whose window
+        /// closes without approval (then FAIL).
         /// </summary>
-        public static ProposalDto ToDto(this Proposal p, int quorumPercent, BigInteger snapshot, DateTime utcNow) => new()
+        public static ProposalDto ToDto(this Proposal p, int quorumPercent, BigInteger fundedAmount, DateTime utcNow) => new()
         {
             Id = p.Id,
             CampaignId = p.CampaignId,
@@ -56,39 +52,12 @@ namespace Application.Mappers
             AgainstVotes = p.AgainstVotes.ToString(),
             StartAt = p.StartAt,
             EndAt = p.EndAt,
-            State = EffectiveState(p, snapshot, quorumPercent, utcNow).ToString(),
+            State = p.EffectiveState(fundedAmount, quorumPercent, utcNow).ToString(),
             ChainState = p.State.ToString(),
             IpfsCids = ParseCids(p.IpfsCidsJson),
             QuorumPercent = quorumPercent,
-            QuorumProgress = QuorumProgress(p.ForVotes + p.AgainstVotes, snapshot, quorumPercent)
+            QuorumProgress = ApprovalShare(p.ForVotes, fundedAmount)
         };
-
-        /// <summary>
-        /// The outcome the proposal resolves to, computed off-chain for display. On-chain,
-        /// <c>finalizeProposal</c> can only run once the voting window closes, but the result is
-        /// already determined the moment quorum is reached — so we surface it immediately rather than
-        /// waiting for <c>endAt</c>. Mirrors the contract exactly: quorum is met when PARTICIPATED
-        /// weight (for + against) ≥ quorum% of the snapshot, then it's APPROVED iff the approve share
-        /// exceeds the 60% approval threshold, otherwise FAIL. A window that closes without ever
-        /// reaching quorum also resolves to FAIL. PASSED/FAILED/EXECUTED states are already final.
-        /// </summary>
-        private static ProposalState EffectiveState(Proposal p, BigInteger snapshot, int quorumPercent, DateTime utcNow)
-        {
-            if (p.State != ProposalState.VOTING) return p.State;
-
-            var required = snapshot * quorumPercent / 100;
-            var participated = p.ForVotes + p.AgainstVotes;
-
-            // Quorum reached → the result is decided now, regardless of the deadline.
-            if (required > BigInteger.Zero && participated >= required)
-            {
-                var approved = p.ForVotes * BasisPoints / participated > ApprovalThresholdBp;
-                return approved ? ProposalState.APPROVED : ProposalState.FAIL;
-            }
-
-            // Quorum not reached: a closed window can no longer get there → FAIL; otherwise still open.
-            return utcNow >= p.EndAt ? ProposalState.FAIL : ProposalState.VOTING;
-        }
 
         private static IReadOnlyList<string> ParseCids(string json)
         {
@@ -97,13 +66,14 @@ namespace Application.Mappers
             catch (JsonException) { return []; }
         }
 
-        /// <summary>0–100: participated weight (for + against) against the quorum threshold.</summary>
-        private static double QuorumProgress(BigInteger participated, BigInteger snapshot, int quorumPercent)
+        /// <summary>0–100: the FOR-vote share of total donated weight (forVotes / fundedAmount). This
+        /// is the figure compared directly to the QuorumPercent threshold the UI shows ("need 60%"):
+        /// the proposal is APPROVED once this share reaches quorumPercent. Against votes are shown
+        /// separately in the tally, not here.</summary>
+        private static double ApprovalShare(BigInteger forVotes, BigInteger fundedAmount)
         {
-            if (snapshot <= BigInteger.Zero || quorumPercent <= 0) return 0;
-            var required = snapshot * quorumPercent / 100;
-            if (required <= BigInteger.Zero) return 0;
-            var pct = (double)participated / (double)required * 100d;
+            if (fundedAmount <= BigInteger.Zero) return 0;
+            var pct = (double)forVotes / (double)fundedAmount * 100d;
             return Math.Round(Math.Min(pct, 100d), 2);
         }
     }

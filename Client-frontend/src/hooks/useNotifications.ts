@@ -13,22 +13,22 @@ import { qk } from "./queries";
 
 /** Unread badge count. Polls as a fallback; realtime keeps it fresh between polls. */
 export function useUnreadCount() {
-  const { status } = useAuth();
+  const { status, address } = useAuth();
   return useQuery({
-    queryKey: qk.unreadCount,
+    queryKey: qk.unreadCount(address ?? ""),
     queryFn: () => Notifications.unreadCount(),
-    enabled: status === "authenticated",
+    enabled: status === "authenticated" && !!address,
     refetchInterval: 45_000,
     refetchOnWindowFocus: true,
   });
 }
 
 export function useNotificationFeed(page: number) {
-  const { status } = useAuth();
+  const { status, address } = useAuth();
   return useQuery({
-    queryKey: qk.notifications(page),
+    queryKey: qk.notifications(address ?? "", page),
     queryFn: () => Notifications.list(page),
-    enabled: status === "authenticated",
+    enabled: status === "authenticated" && !!address,
     placeholderData: keepPreviousData,
   });
 }
@@ -38,7 +38,7 @@ export function useMarkRead() {
   return useMutation({
     mutationFn: (id: string) => Notifications.markRead(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: qk.unreadCount });
+      qc.invalidateQueries({ queryKey: ["notifications-unread"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
@@ -49,7 +49,7 @@ export function useMarkAllRead() {
   return useMutation({
     mutationFn: () => Notifications.markAllRead(),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: qk.unreadCount });
+      qc.invalidateQueries({ queryKey: ["notifications-unread"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
@@ -61,7 +61,7 @@ export function useMarkAllRead() {
  * latest token; tears down on sign-out.
  */
 export function useNotificationsRealtime() {
-  const { status, token } = useAuth();
+  const { status, token, address } = useAuth();
   const qc = useQueryClient();
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -74,7 +74,7 @@ export function useNotificationsRealtime() {
       .build();
 
     conn.on("ReceiveNotification", () => {
-      qc.invalidateQueries({ queryKey: qk.unreadCount });
+      qc.invalidateQueries({ queryKey: ["notifications-unread"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
     });
 
@@ -85,7 +85,10 @@ export function useNotificationsRealtime() {
     return () => {
       conn.stop().catch(() => {});
     };
-    // Reconnect when the session flips; token refreshes are read live via the ref.
+    // Reconnect when the session flips OR the wallet changes — the SignalR identity (and thus which
+    // user's group this connection joins) is fixed at connect time from the token's wallet claim, so
+    // an account switch must tear down the old connection and rebuild it. Token refreshes for the
+    // SAME wallet keep the identity and are read live via the ref (no needless reconnect).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, !!token]);
+  }, [status, address]);
 }

@@ -2,11 +2,13 @@ import { useState } from "react";
 import { Flag } from "@phosphor-icons/react";
 import { Actions } from "@/lib/endpoints";
 import { errorMessage, errorCode } from "@/lib/api";
+import { uploadFiles } from "@/lib/media";
 import { useAuth } from "@/auth/AuthProvider";
 import { useToast } from "@/components/ui/Toast";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Field";
+import { DocumentUpload } from "@/components/media/DocumentUpload";
 
 /** Donor-gated report flow. Server checks isDonor on-chain. */
 export function ReportDialog({ address }: { address: string }) {
@@ -14,6 +16,7 @@ export function ReportDialog({ address }: { address: string }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,10 +30,13 @@ export function ReportDialog({ address }: { address: string }) {
     setSubmitting(true);
     setError(null);
     try {
-      await Actions.report(address, reason.trim());
+      // Pin evidence to IPFS only now — when the report is actually being submitted.
+      const documents = files.length ? (await uploadFiles(files)).map((r) => r.url) : [];
+      await Actions.report(address, reason.trim(), documents);
       toast.success("Đã gửi báo cáo", "Người kiểm duyệt sẽ xem xét chiến dịch này.");
       setOpen(false);
       setReason("");
+      setFiles([]);
     } catch (e) {
       if (errorCode(e) === "FORBIDDEN") {
         setError("Chỉ người đã quyên góp cho chiến dịch này mới có thể báo cáo.");
@@ -66,6 +72,10 @@ export function ReportDialog({ address }: { address: string }) {
           error={error}
           rows={4}
         />
+        <div className="mt-4">
+          <p className="mb-2 text-sm font-medium text-fg">Ảnh hoặc tài liệu minh chứng (tùy chọn)</p>
+          <DocumentUpload files={files} onChange={setFiles} disabled={submitting} />
+        </div>
         <div className="mt-5 flex gap-3">
           <Button variant="secondary" fullWidth onClick={() => setOpen(false)}>
             Hủy

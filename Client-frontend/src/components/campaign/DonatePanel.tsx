@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { HandHeart, CheckCircle, ArrowCounterClockwise, Info, Coins } from "@phosphor-icons/react";
 import type { CampaignDetail } from "@/lib/types";
@@ -10,11 +10,13 @@ import { useAuth } from "@/auth/AuthProvider";
 import { useToast } from "@/components/ui/Toast";
 import { useTxRunner } from "@/hooks/useTxRunner";
 import { useUsdtBalance } from "@/hooks/useUsdtBalance";
+import { useDonationBalance } from "@/hooks/useDonationBalance";
 import { qk } from "@/hooks/queries";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { Progress } from "@/components/ui/Progress";
+import { Spinner } from "@/components/ui/States";
 import { ConnectButton } from "@/components/wallet/ConnectButton";
 import { TxModal } from "./TxModal";
 
@@ -74,6 +76,70 @@ export function DonatePanel({ campaign }: { campaign: CampaignDetail }) {
     void refetchBalance();
   };
 
+  // After a donate tx confirms on-chain, the indexer still needs a beat to write the donation and
+  // bump the campaign aggregates (fundedAmount / donorCount / progress) into the DB-cache the UI
+  // reads. While we wait, the button shows a spinner (can't be pressed again); we poll until the
+  // funded amount actually changes, then the stats refresh themselves — no manual F5.
+  const [awaitingSync, setAwaitingSync] = useState(false);
+  const fundedBefore = useRef<string | null>(null);
+  useEffect(() => {
+    if (!awaitingSync) return;
+    // The cached aggregate moved → the indexer caught up.
+    if (fundedBefore.current !== null && campaign.fundedAmount !== fundedBefore.current) {
+      setAwaitingSync(false);
+      return;
+    }
+    let ticks = 0;
+    const id = setInterval(() => {
+      ticks += 1;
+      qc.invalidateQueries({ queryKey: qk.campaign(address) });
+      qc.invalidateQueries({ queryKey: ["donations", address] });
+      void refetchBalance();
+      if (ticks >= 40) {
+        // ~60s safety cap: stop polling and restore the button so the user can retry / F5.
+        clearInterval(id);
+        setAwaitingSync(false);
+      }
+    }, 1500);
+    return () => clearInterval(id);
+  }, [awaitingSync, campaign.fundedAmount, address, qc]);
+
+  // The donor's remaining refundable balance, read on-chain. Drives showing the refund button only
+  // while a refund is owed, and detecting when a withdraw has settled (balance → 0).
+  const {
+    refundable,
+    isLoading: refundLoading,
+    refetch: refetchRefundable,
+  } = useDonationBalance(
+    address,
+    donor as `0x${string}` | undefined,
+    campaign.chainId,
+    status === "authenticated" && isRefundable && !!donor,
+  );
+
+  // After a withdraw tx confirms, the on-chain donation balance drops to 0. Hold the button in a
+  // spinner state and poll until the read reflects that, then drop the awaiting flag — at which
+  // point the button is gone (refundable === 0n). No manual refresh.
+  const [awaitingWithdraw, setAwaitingWithdraw] = useState(false);
+  useEffect(() => {
+    if (!awaitingWithdraw) return;
+    if (refundable === 0n) {
+      setAwaitingWithdraw(false);
+      return;
+    }
+    let ticks = 0;
+    const id = setInterval(() => {
+      ticks += 1;
+      void refetchRefundable();
+      void refetchBalance();
+      if (ticks >= 16) {
+        clearInterval(id);
+        setAwaitingWithdraw(false);
+      }
+    }, 2000);
+    return () => clearInterval(id);
+  }, [awaitingWithdraw, refundable, refetchRefundable, refetchBalance]);
+
   const startDonate = async () => {
     setError(null);
     let base: string;
@@ -100,6 +166,9 @@ export function DonatePanel({ campaign }: { campaign: CampaignDetail }) {
         description: `Quyên góp ${usdt(base)} cho "${campaign.title}". Bạn sẽ cho phép chiến dịch chi tiêu USDT của bạn trước, sau đó khoản quyên góp được chuyển đi.`,
       });
       setDone(true);
+      fundedBefore.current = campaign.fundedAmount; // snapshot pre-sync value to detect the update
+      setAwaitingSync(true);
+      setAmount("");
       refresh();
       toast.success("Cảm ơn bạn đã quyên góp", `${usdt(base)} đang được chuyển đến chiến dịch này.`);
     } catch (e) {
@@ -121,6 +190,8 @@ export function DonatePanel({ campaign }: { campaign: CampaignDetail }) {
         description: `Rút số dư được hoàn lại của bạn từ "${campaign.title}".`,
       });
       setDone(true);
+      setAwaitingWithdraw(true);
+      void refetchRefundable();
       refresh();
       toast.success("Đã rút tiền hoàn lại", "Số dư còn lại của bạn đã được trả về.");
     } catch (e) {
@@ -205,12 +276,15 @@ export function DonatePanel({ campaign }: { campaign: CampaignDetail }) {
                   </button>
                 ))}
               </div>
-              <Button fullWidth onClick={startDonate} disabled={!amount}>
-                <HandHeart size={18} weight="bold" /> Quyên góp
+              <Button fullWidth onClick={startDonate} disabled={!amount || awaitingSync} loading={awaitingSync}>
+                {!awaitingSync && <HandHeart size={18} weight="bold" />}
+                {awaitingSync ? "Đang ghi nhận quyên góp…" : "Quyên góp"}
               </Button>
               <p className="flex items-start gap-1.5 text-xs text-muted">
                 <Info size={14} className="mt-0.5 shrink-0" />
-                Bạn cho phép chiến dịch một lần, sau đó khoản quyên góp được chuyển thẳng vào smart contract của nó.
+                {awaitingSync
+                  ? "Giao dịch đã ký xong. Hệ thống đang ghi nhận trên chuỗi — số liệu sẽ tự cập nhật, bạn không cần tải lại trang."
+                  : "Bạn cho phép chiến dịch một lần, sau đó khoản quyên góp được chuyển thẳng vào smart contract của nó."}
               </p>
               {import.meta.env.DEV && (
                 <button
@@ -226,13 +300,39 @@ export function DonatePanel({ campaign }: { campaign: CampaignDetail }) {
             </div>
           ) : isRefundable ? (
             <div className="space-y-3">
-              <p className="text-sm text-muted">
-                Chiến dịch này đã kết thúc. Nếu bạn đã quyên góp, bạn có thể rút số dư còn lại của
-                mình.
-              </p>
-              <Button fullWidth variant="secondary" onClick={startWithdraw}>
-                <ArrowCounterClockwise size={18} weight="bold" /> Rút tiền hoàn lại
-              </Button>
+              {refundLoading && refundable === undefined ? (
+                <p className="flex items-center gap-2 text-sm text-muted">
+                  <Spinner size={16} /> Đang kiểm tra khoản hoàn lại…
+                </p>
+              ) : refundable !== undefined && refundable > 0n ? (
+                <>
+                  <p className="text-sm text-muted">
+                    Chiến dịch này đã kết thúc. Bạn có thể rút số dư hoàn lại của mình (
+                    <span className="font-mono text-fg">{usdt(refundable.toString())}</span>).
+                  </p>
+                  <Button
+                    fullWidth
+                    variant="secondary"
+                    onClick={startWithdraw}
+                    loading={awaitingWithdraw}
+                    disabled={awaitingWithdraw}
+                  >
+                    {!awaitingWithdraw && <ArrowCounterClockwise size={18} weight="bold" />}
+                    {awaitingWithdraw ? "Đang ghi nhận hoàn tiền…" : "Rút tiền hoàn lại"}
+                  </Button>
+                  {awaitingWithdraw && (
+                    <p className="text-xs text-muted">
+                      Giao dịch đã ký xong. Đang cập nhật — nút sẽ tự biến mất khi hoàn tất, bạn
+                      không cần tải lại trang.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-center gap-2 text-sm text-muted">
+                  <CheckCircle size={18} weight="fill" className="text-accent" />
+                  Bạn không có khoản hoàn lại nào ở chiến dịch này.
+                </div>
+              )}
             </div>
           ) : (
             <div className="flex items-center gap-2 text-sm text-muted">

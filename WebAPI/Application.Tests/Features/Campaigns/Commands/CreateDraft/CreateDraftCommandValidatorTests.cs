@@ -28,7 +28,9 @@ namespace Application.Tests.Features.Campaigns.Commands.CreateDraft
         [InlineData("0")]
         [InlineData("-5")]
         [InlineData("abc")]
-        public void Validate_NonPositiveOrUnparsableTarget_HasError(string target)
+        [InlineData("50000000")]  // 50 USDT — below the 100 USDT contract minimum
+        [InlineData("99999999")]  // 99.99 USDT — just below the minimum
+        public void Validate_NonPositiveUnparsableOrBelowMinTarget_HasError(string target)
         {
             var result = _validator.TestValidate(Valid() with { FundingTarget = target });
             result.ShouldHaveValidationErrorFor(x => x.FundingTarget);

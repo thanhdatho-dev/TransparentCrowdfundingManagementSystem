@@ -12,6 +12,7 @@ namespace Infrastructure.Contexts.Configurations
             builder.HasKey(r => r.Id);
             builder.Property(r => r.ReporterWalletAddress).HasMaxLength(42).IsRequired();
             builder.Property(r => r.Reason).HasMaxLength(2000).IsRequired();
+            builder.Property(r => r.DocumentsJson).HasDefaultValue("[]").IsRequired();
 
             builder.HasOne(r => r.Campaign)
                 .WithMany()

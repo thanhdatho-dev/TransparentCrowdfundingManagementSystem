@@ -125,12 +125,15 @@ namespace Infrastructure.Repositories
             return await PageAsync(ordered, page, pageSize, ct).ConfigureAwait(false);
         }
 
-        public async Task<IReadOnlyList<Campaign>> ListByCreatorUnderAppealAsync(string creator, CancellationToken ct = default)
+        public async Task<IReadOnlyList<Campaign>> ListByCreatorAppealableAsync(string creator, CancellationToken ct = default)
         {
             var addr = creator.ToLowerInvariant();
+            // UNDER_APPEAL (window open) OR SUSPENDED (reversible hide the creator can contest), so a
+            // directly-suspended campaign — or one auto-suspended after the window — is still appealable.
             return await _context.Campaigns.AsNoTracking()
                 .Where(c => c.CreatorWalletAddress == addr
-                         && c.ModerationStatus == CampaignModerationStatus.UNDER_APPEAL)
+                         && (c.ModerationStatus == CampaignModerationStatus.UNDER_APPEAL
+                             || c.ModerationStatus == CampaignModerationStatus.SUSPENDED))
                 .OrderByDescending(c => c.AppealDeadline)
                 .ToListAsync(ct).ConfigureAwait(false);
         }

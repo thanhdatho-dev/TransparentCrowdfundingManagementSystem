@@ -77,8 +77,8 @@ export const Actions = {
     api.post<PrepareDonateResult>(`/campaigns/${address}/prepare-donate`, { amount }),
   prepareWithdraw: (address: string) =>
     api.post<PreparedTx>(`/campaigns/${address}/prepare-withdraw`),
-  report: (address: string, reason: string) =>
-    api.post<Report>(`/campaigns/${address}/reports`, { reason }),
+  report: (address: string, reason: string, documents: string[] = []) =>
+    api.post<Report>(`/campaigns/${address}/reports`, { reason, documents }),
   myReports: (address: string) => api.get<Report[]>(`/campaigns/${address}/reports/mine`),
   prepareVote: (address: string, onChainId: number, isFor: boolean) =>
     api.post<PreparedTx>(`/campaigns/${address}/proposals/${onChainId}/prepare-vote`, { isFor }),

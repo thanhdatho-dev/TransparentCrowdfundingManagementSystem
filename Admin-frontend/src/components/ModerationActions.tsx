@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Gavel, Prohibit, ArrowCounterClockwise, Megaphone } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -35,6 +35,30 @@ export function ModerationActions({
   const unsuspend = useUnsuspend();
   const ban = useBan();
 
+  // Once an action is taken, hold every button disabled until the moderation status actually
+  // changes (the refetch lands) — otherwise the admin could re-fire it in the gap between the
+  // request resolving and the new state appearing (e.g. spam "Mở kháng nghị", which each time
+  // resets the 24h window AND re-notifies the creator). A timeout releases the lock as a safety net
+  // in case the status never moves.
+  const [locked, setLocked] = useState(false);
+  const lockedAtRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (locked && lockedAtRef.current !== null && moderationStatus !== lockedAtRef.current) {
+      setLocked(false);
+      lockedAtRef.current = null;
+    }
+  }, [moderationStatus, locked]);
+
+  useEffect(() => {
+    if (!locked) return;
+    const t = setTimeout(() => {
+      setLocked(false);
+      lockedAtRef.current = null;
+    }, 30_000);
+    return () => clearTimeout(t);
+  }, [locked]);
+
   if (!address) {
     return (
       <p className="text-sm text-muted">
@@ -46,6 +70,10 @@ export function ModerationActions({
   const suspended = moderationStatus === "SUSPENDED";
 
   const run = async (action: Action) => {
+    // Lock immediately (keyed to the pre-action status) so the buttons disable on the first click
+    // and stay disabled until the status changes.
+    lockedAtRef.current = moderationStatus;
+    setLocked(true);
     try {
       if (action === "open-appeal") {
         await openAppeal.mutateAsync(address);
@@ -63,6 +91,9 @@ export function ModerationActions({
       invalidate();
     } catch (e) {
       toast.error(errorMessage(e));
+      // Release the lock on failure so the admin can retry.
+      setLocked(false);
+      lockedAtRef.current = null;
     } finally {
       setConfirm(null);
     }
@@ -70,6 +101,11 @@ export function ModerationActions({
 
   const busy =
     openAppeal.isPending || suspend.isPending || unsuspend.isPending || ban.isPending;
+  const banned = moderationStatus === "BANNED";
+  const underAppeal = moderationStatus === "UNDER_APPEAL";
+  // No further action while a request is in flight, while locked awaiting the status change, or once
+  // the campaign has reached the terminal BANNED state.
+  const blocked = busy || locked || banned;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -78,7 +114,9 @@ export function ModerationActions({
         size="sm"
         onClick={() => void run("open-appeal")}
         loading={openAppeal.isPending}
-        disabled={busy && !openAppeal.isPending}
+        // Already under appeal → the 24h window is open; re-opening it would just reset the timer
+        // and re-notify the creator, so disable it.
+        disabled={blocked || underAppeal}
       >
         <Megaphone className="size-4" />
         Mở kháng nghị
@@ -90,7 +128,7 @@ export function ModerationActions({
           size="sm"
           onClick={() => void run("unsuspend")}
           loading={unsuspend.isPending}
-          disabled={busy && !unsuspend.isPending}
+          disabled={blocked}
         >
           <ArrowCounterClockwise className="size-4" />
           Bỏ tạm ẩn
@@ -100,14 +138,14 @@ export function ModerationActions({
           variant="secondary"
           size="sm"
           onClick={() => setConfirm("suspend")}
-          disabled={busy}
+          disabled={blocked}
         >
           <Prohibit className="size-4" />
           Tạm ẩn
         </Button>
       )}
 
-      <Button variant="danger" size="sm" onClick={() => setConfirm("ban")} disabled={busy}>
+      <Button variant="danger" size="sm" onClick={() => setConfirm("ban")} disabled={blocked}>
         <Gavel className="size-4" />
         Cấm on-chain
       </Button>
@@ -120,7 +158,7 @@ export function ModerationActions({
           <Button variant="ghost" size="sm" onClick={() => setConfirm(null)}>
             Hủy
           </Button>
-          <Button variant="danger" size="sm" loading={suspend.isPending} onClick={() => void run("suspend")}>
+          <Button variant="danger" size="sm" loading={suspend.isPending} disabled={locked} onClick={() => void run("suspend")}>
             Tạm ẩn chiến dịch
           </Button>
         </div>
@@ -144,6 +182,7 @@ export function ModerationActions({
             variant="danger"
             size="sm"
             loading={ban.isPending}
+            disabled={locked}
             onClick={() => void run("ban")}
           >
             Cấm &amp; hoàn tiền

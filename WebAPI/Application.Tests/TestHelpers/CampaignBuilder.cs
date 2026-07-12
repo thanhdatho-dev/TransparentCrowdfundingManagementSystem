@@ -37,5 +37,14 @@ namespace Application.Tests.TestHelpers
                 DateTime.UtcNow, DateTime.UtcNow.AddDays(30));
             return c;
         }
+
+        /// <summary>Published + funded to target and moved to on-chain ACTIVE (target reached), so
+        /// proposal/vote/execute prepare-checks pass. FundedAmount defaults to the funding target.</summary>
+        public static Campaign Active(string? creator = null, string? clone = null, BigInteger? target = null, BigInteger? funded = null)
+        {
+            var c = Published(creator, clone, target);
+            c.IndexStateChange(CampaignState.ACTIVE, funded ?? c.FundingTarget, DateTime.UtcNow, 1);
+            return c;
+        }
     }
 }

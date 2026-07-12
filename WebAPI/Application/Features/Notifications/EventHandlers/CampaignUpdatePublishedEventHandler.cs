@@ -28,8 +28,8 @@ namespace Application.Features.Notifications.EventHandlers
                 e.CampaignId,
                 new NotificationContent(
                     NotificationType.NewCampaignUpdate,
-                    $"New update from \"{e.CampaignTitle}\"",
-                    $"The creator posted: {e.UpdateTitle}",
+                    $"Cập nhật mới từ \"{e.CampaignTitle}\"",
+                    $"Người tạo vừa đăng: {e.UpdateTitle}",
                     Link: link,
                     Metadata: new { campaignId = e.CampaignId, updateId = e.UpdateId }),
                 excludeWallet: null,

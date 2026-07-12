@@ -17,7 +17,7 @@ namespace Application.Interfaces.Blockchain
         PreparedTransactionDto BuildApprove(int chainId, string spender, BigInteger amount);
 
         // Platform
-        PreparedTransactionDto BuildPublish(int chainId, BigInteger fundingTarget, BigInteger endAtUnix);
+        PreparedTransactionDto BuildPublish(int chainId, BigInteger fundingTarget, BigInteger endAtUnix, byte category);
 
         // Campaign governance / lifecycle
         PreparedTransactionDto BuildCreateProposal(int chainId, string campaignAddress, IReadOnlyList<byte[]> ipfsCids, BigInteger amount, BigInteger endAtUnix);

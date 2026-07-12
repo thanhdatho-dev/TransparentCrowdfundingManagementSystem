@@ -13,7 +13,7 @@ const CHAINS: Record<number, ChainMeta> = {
     explorer: "https://sepolia.etherscan.io",
     contracts: {
       mockUsdt: "0xcBe9d0D8dBF513cEb98C0CE99F566b7efA97E2C0",
-      platform: "0x595c3D8bAA4F8FBEb6B53116Ef15E3DF5ff1Ee40",
+      platform: "0xb01C9aC0b8c3689087F14C3B06383eda0A173D65",
     },
   },
   80002: {
@@ -21,7 +21,7 @@ const CHAINS: Record<number, ChainMeta> = {
     explorer: "https://amoy.polygonscan.com",
     contracts: {
       mockUsdt: "0xE6e732a87758A663bd14D6F7E6343CCF37d8Fead",
-      platform: "0xf544f18cc35dB58190e25634339f842Ad915e43a",
+      platform: "0x2A760E4D2fdb5155De573Eba4ABbD635b05B4365",
     },
   },
 };
@@ -64,6 +64,14 @@ export const NOTIFICATION_HUB_URL = `${API_BASE}/hubs/notifications`;
 export const CONTRACTS = ACTIVE_CHAIN.contracts;
 
 export const USDT_DECIMALS = 6;
+
+// IPFS gateway for resolving bare CIDs (e.g. proposal supporting-doc CIDs stored on-chain). Defaults
+// to the Pinata gateway the backend pins to — the doc is content-addressed but served from where it's
+// actually pinned, so it resolves reliably (a generic public gateway like ipfs.io must first find it
+// on the DHT and often fails/times out for Pinata-only content). Override with VITE_IPFS_GATEWAY.
+export const IPFS_GATEWAY = (
+  import.meta.env.VITE_IPFS_GATEWAY ?? "https://gateway.pinata.cloud/ipfs/"
+).replace(/\/?$/, "/");
 
 // 5 fixed categories. Labels/blurbs/icons are presentation-only; `code` is the API contract.
 export interface CategoryMeta {

@@ -57,6 +57,16 @@ namespace Domain.Events
         DateTime Deadline
     ) : BaseDomainEvent;
 
+    /// <summary>#9b A campaign was auto-suspended after reports reached the 5%-of-donors threshold →
+    /// notify its creator that it's hidden and may be appealed (no deadline while suspended).</summary>
+    public sealed record CampaignAutoSuspendedEvent(
+        Guid CampaignId,
+        string Title,
+        string CreatorWallet,
+        int ReportCount,
+        int DonorCount
+    ) : BaseDomainEvent;
+
     /// <summary>#10 A creator submitted an appeal → notify admins.</summary>
     public sealed record AppealSubmittedEvent(
         Guid AppealId,

@@ -16,9 +16,9 @@ namespace Application.Features.Notifications.EventHandlers
         public Task Handle(ReportFiledEvent e, CancellationToken ct) =>
             _notifications.NotifyAdminsAsync(new NotificationContent(
                 NotificationType.ReportFiled,
-                "New report filed",
-                $"A donor reported \"{e.CampaignTitle}\": {Trim(e.Reason)}",
-                Link: null,
+                "Có báo cáo mới",
+                $"Một người ủng hộ đã báo cáo \"{e.CampaignTitle}\": {Trim(e.Reason)}",
+                Link: $"/reports/campaign/{e.CampaignId}", // admin per-campaign reports page
                 Metadata: new { reportId = e.ReportId, campaignId = e.CampaignId }), ct);
 
         private static string Trim(string s) => s.Length <= 160 ? s : s[..157] + "…";

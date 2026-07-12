@@ -7,6 +7,8 @@ using Application.Features.Campaigns.Commands.PrepareWithdraw;
 using Application.Interfaces.Blockchain;
 using Application.Tests.TestHelpers;
 using Domain.Constants;
+using Domain.Entities;
+using Domain.Enums;
 using Domain.Exceptions.DomainExceptions;
 using Domain.Interfaces.Repositories;
 using FluentAssertions;
@@ -31,15 +33,47 @@ namespace Application.Tests.Features.Campaigns.Commands
         // ---- PrepareExecuteProposal ----
 
         [Fact]
-        public async Task ExecuteProposal_Owner_BuildsTx()
+        public async Task ExecuteProposal_Approved_BuildsTx()
         {
-            var campaign = CampaignBuilder.Published();
+            var campaign = CampaignBuilder.Active();
+            var approved = Proposal.Index(campaign.Id, 0, 100, DateTime.UtcNow.AddDays(-2), DateTime.UtcNow.AddDays(-1), "[]");
+            approved.SetState(ProposalState.APPROVED);
             _uow.Setup(x => x.Campaigns.GetByAddressAsync(CampaignBuilder.Clone, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
+            _uow.Setup(x => x.Proposals.GetCurrentByCampaignAsync(campaign.Id, It.IsAny<CancellationToken>())).ReturnsAsync(approved);
             var sut = new PrepareExecuteProposalCommandHandler(_uow.Object, _tx.Object);
 
             await sut.Handle(new PrepareExecuteProposalCommand(CampaignBuilder.Clone, CampaignBuilder.Creator), CancellationToken.None);
 
             _tx.Verify(x => x.BuildExecuteProposal(campaign.ChainId, campaign.OnChainAddress!), Times.Once);
+        }
+
+        [Fact]
+        public async Task ExecuteProposal_AlreadyExecuted_ThrowsBusinessRule()
+        {
+            var campaign = CampaignBuilder.Active();
+            var executed = Proposal.Index(campaign.Id, 0, 100, DateTime.UtcNow.AddDays(-2), DateTime.UtcNow.AddDays(-1), "[]");
+            executed.SetState(ProposalState.EXECUTED);
+            _uow.Setup(x => x.Campaigns.GetByAddressAsync(CampaignBuilder.Clone, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
+            _uow.Setup(x => x.Proposals.GetCurrentByCampaignAsync(campaign.Id, It.IsAny<CancellationToken>())).ReturnsAsync(executed);
+            var sut = new PrepareExecuteProposalCommandHandler(_uow.Object, _tx.Object);
+
+            var act = () => sut.Handle(new PrepareExecuteProposalCommand(CampaignBuilder.Clone, CampaignBuilder.Creator), CancellationToken.None);
+
+            await act.Should().ThrowAsync<BusinessRuleViolationException>().Where(e => e.ErrorCode == ErrorCodes.InvalidCampaignStatus);
+        }
+
+        [Fact]
+        public async Task ExecuteProposal_StillVoting_ThrowsBusinessRule()
+        {
+            var campaign = CampaignBuilder.Active();
+            var voting = Proposal.Index(campaign.Id, 0, 100, DateTime.UtcNow, DateTime.UtcNow.AddDays(1), "[]"); // window open
+            _uow.Setup(x => x.Campaigns.GetByAddressAsync(CampaignBuilder.Clone, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
+            _uow.Setup(x => x.Proposals.GetCurrentByCampaignAsync(campaign.Id, It.IsAny<CancellationToken>())).ReturnsAsync(voting);
+            var sut = new PrepareExecuteProposalCommandHandler(_uow.Object, _tx.Object);
+
+            var act = () => sut.Handle(new PrepareExecuteProposalCommand(CampaignBuilder.Clone, CampaignBuilder.Creator), CancellationToken.None);
+
+            await act.Should().ThrowAsync<BusinessRuleViolationException>().Where(e => e.ErrorCode == ErrorCodes.InvalidCampaignStatus);
         }
 
         [Fact]
@@ -97,15 +131,28 @@ namespace Application.Tests.Features.Campaigns.Commands
         // ---- PrepareWithdraw (any verified wallet) ----
 
         [Fact]
-        public async Task Withdraw_OnChainCampaign_BuildsTx()
+        public async Task Withdraw_RefundableState_BuildsTx()
         {
             var campaign = CampaignBuilder.Published();
+            campaign.IndexStateChange(CampaignState.FAIL, 0, null, 1); // failed → donors may reclaim
             _uow.Setup(x => x.Campaigns.GetByAddressAsync(CampaignBuilder.Clone, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
             var sut = new PrepareWithdrawCommandHandler(_uow.Object, _tx.Object);
 
             await sut.Handle(new PrepareWithdrawCommand(CampaignBuilder.Clone, CampaignBuilder.Donor), CancellationToken.None);
 
             _tx.Verify(x => x.BuildWithdraw(campaign.ChainId, campaign.OnChainAddress!), Times.Once);
+        }
+
+        [Fact]
+        public async Task Withdraw_NotRefundableState_ThrowsBusinessRule()
+        {
+            var campaign = CampaignBuilder.Published(); // FUNDING — nothing to refund
+            _uow.Setup(x => x.Campaigns.GetByAddressAsync(CampaignBuilder.Clone, It.IsAny<CancellationToken>())).ReturnsAsync(campaign);
+            var sut = new PrepareWithdrawCommandHandler(_uow.Object, _tx.Object);
+
+            var act = () => sut.Handle(new PrepareWithdrawCommand(CampaignBuilder.Clone, CampaignBuilder.Donor), CancellationToken.None);
+
+            await act.Should().ThrowAsync<BusinessRuleViolationException>().Where(e => e.ErrorCode == ErrorCodes.InvalidCampaignStatus);
         }
     }
 }

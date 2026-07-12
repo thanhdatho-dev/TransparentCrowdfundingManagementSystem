@@ -11,6 +11,7 @@ namespace Infrastructure.Blockchain.Contracts.PlatformContract
     {
         [Parameter("uint256", "fundingTarget", 1)] public BigInteger FundingTarget { get; set; }
         [Parameter("uint256", "endAt", 2)] public BigInteger EndAt { get; set; }
+        [Parameter("uint8", "category", 3)] public byte Category { get; set; }
     }
 
     [Function("banCampaign")]

@@ -18,6 +18,7 @@ const {
   ONE_DAY,
   THIRTY_DAYS,
   CID,
+  CATEGORY,
 } = require("./helpers/fixtures");
 
 // Campaign state enum
@@ -84,7 +85,10 @@ describe("Campaign", function () {
           0,
           0,
           0,
-          60
+          60,
+          5,
+          10,
+          20
         )
       ).to.be.revertedWithCustomError(implContract, "InvalidInitialization");
     });
@@ -100,7 +104,10 @@ describe("Campaign", function () {
           0,
           FUNDING_TARGET,
           1,
-          60
+          60,
+          5,
+          10,
+          20
         )
       ).to.be.revertedWithCustomError(campaign, "InvalidInitialization");
     });
@@ -246,6 +253,42 @@ describe("Campaign", function () {
       expect(expected1 + expected2).to.equal(snapshot);
     });
 
+    it("BANNED while FUNDING: donors reclaim exactly their donations, deposit returns to creator", async function () {
+      // An under-funded (still FUNDING) campaign is banned. Donors must get back EXACTLY what they
+      // gave — not a share of the creator's deposit — otherwise reporting a funding campaign into a
+      // ban becomes a guaranteed profit (a report-to-earn spam vector).
+      const ctx = await loadFixture(publishedCampaignFixture);
+      const { campaign, platform, owner, cloneAddr, usdt, creator, donor1, donor2 } = ctx;
+
+      const d1 = USDT(30_000);
+      const d2 = USDT(20_000);
+      await campaign.connect(donor1).donate(d1);
+      await campaign.connect(donor2).donate(d2); // 50k < 100k target → stays FUNDING
+      expect(await campaign.state()).to.equal(State.FUNDING);
+
+      // Ban while funding → the fee deposit goes back to the creator, not to donors.
+      const creatorBefore = await usdt.balanceOf(creator.address);
+      await expect(platform.connect(owner).banCampaign(cloneAddr))
+        .to.emit(campaign, "CreatorFeeRefunded")
+        .withArgs(cloneAddr, creator.address, CREATOR_FEE);
+      expect(await usdt.balanceOf(creator.address)).to.equal(creatorBefore + CREATOR_FEE);
+      expect(await campaign.creatorFee()).to.equal(0n);
+
+      // Each donor reclaims exactly their donation — no deposit bonus.
+      const b1 = await usdt.balanceOf(donor1.address);
+      await expect(campaign.connect(donor1).withdraw())
+        .to.emit(campaign, "Withdrawed")
+        .withArgs(cloneAddr, donor1.address, d1);
+      expect(await usdt.balanceOf(donor1.address)).to.equal(b1 + d1);
+
+      const b2 = await usdt.balanceOf(donor2.address);
+      await campaign.connect(donor2).withdraw();
+      expect(await usdt.balanceOf(donor2.address)).to.equal(b2 + d2);
+
+      // Contract fully drained — donations out to donors, deposit out to creator.
+      expect(await usdt.balanceOf(cloneAddr)).to.equal(0n);
+    });
+
     it("reverts for a non-donor", async function () {
       const { campaign, platform, owner, cloneAddr, outsider } =
         await loadFixture(activeCampaignFixture);
@@ -292,7 +335,7 @@ describe("Campaign", function () {
         .approve(await platform.getAddress(), USDT(1_000_000));
 
       const endAt = (await time.latest()) + THIRTY_DAYS;
-      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt);
+      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, CATEGORY);
       const cloneAddr = await platform.campaignList(0);
       const campaign = await ethers.getContractAt("Campaign", cloneAddr);
 
@@ -350,7 +393,7 @@ describe("Campaign", function () {
         campaign.connect(creator).createProposal(CID(), USDT(4_000), endAt)
       ).to.be.revertedWithCustomError(
         campaign,
-        "WithdrawAmountOutOfRange5To20Percent"
+        "WithdrawAmountOutOfRange"
       );
     });
 
@@ -361,7 +404,7 @@ describe("Campaign", function () {
         campaign.connect(creator).createProposal(CID(), USDT(11_000), endAt)
       ).to.be.revertedWithCustomError(
         campaign,
-        "WithdrawAmountOutOfRange5To20Percent"
+        "WithdrawAmountOutOfRange"
       );
     });
 
@@ -378,8 +421,42 @@ describe("Campaign", function () {
           .createProposal(CID(), USDT(21_000), endAt)
       ).to.be.revertedWithCustomError(
         ctx.campaign,
-        "WithdrawAmountOutOfRange5To20Percent"
+        "WithdrawAmountOutOfRange"
       );
+    });
+
+    it("keeps the first-proposal cap until the first disbursement (a FAILED proposal does not consume it)", async function () {
+      const { campaign, creator } = await loadFixture(activeCampaignFixture);
+
+      // First proposal fails: created, no votes, window closes → resolves to FAIL. Nothing disbursed.
+      let endAt = (await time.latest()) + ONE_DAY + 100;
+      await campaign.connect(creator).createProposal(CID(), USDT(10_000), endAt); // 10% (first cap)
+      await time.increaseTo(endAt + 1);
+
+      // spentAmount is still 0 → the next proposal is STILL bound by the 10% first cap, not the 20%
+      // subsequent cap. 15% must revert (it would have passed if the failed proposal had consumed the slot).
+      endAt = (await time.latest()) + ONE_DAY + 100;
+      await expect(
+        campaign.connect(creator).createProposal(CID(), USDT(15_000), endAt)
+      ).to.be.revertedWithCustomError(campaign, "WithdrawAmountOutOfRange");
+
+      // 10% is still allowed.
+      await expect(
+        campaign.connect(creator).createProposal(CID(), USDT(10_000), endAt)
+      ).to.emit(campaign, "NewProposalCreated");
+    });
+
+    it("switches to the subsequent cap only after a disbursement", async function () {
+      const ctx = await loadFixture(activeWithProposalFixture); // first proposal at 10% already created
+      await ctx.campaign.connect(ctx.donor1).castVote(true);
+      await time.increaseTo(ctx.proposalEndAt + 1);
+      await ctx.campaign.connect(ctx.creator).executeProposal(); // spentAmount now > 0
+
+      // Now the 20% subsequent cap applies → a 15% proposal is fine.
+      const endAt = (await time.latest()) + ONE_DAY + 100;
+      await expect(
+        ctx.campaign.connect(ctx.creator).createProposal(CID(), USDT(15_000), endAt)
+      ).to.emit(ctx.campaign, "NewProposalCreated");
     });
 
     it("reverts when end time is less than 24h away", async function () {
@@ -862,7 +939,7 @@ describe("Campaign", function () {
 
       // publish
       const endAt = (await time.latest()) + THIRTY_DAYS;
-      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt);
+      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, CATEGORY);
       const cloneAddr = await platform.campaignList(0);
       const campaign = await ethers.getContractAt("Campaign", cloneAddr);
       await usdt.connect(donor1).approve(cloneAddr, USDT(1_000_000));

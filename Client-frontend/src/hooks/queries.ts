@@ -18,8 +18,10 @@ export const qk = {
   mine: (page: number) => ["mine", page] as const,
   myAppeals: ["my-appeals"] as const,
   appealCases: ["appeal-cases"] as const,
-  notifications: (page: number) => ["notifications", page] as const,
-  unreadCount: ["notifications-unread"] as const,
+  // Wallet-scoped so one account never reads another's cached feed/badge after an account switch
+  // in the same SPA session (the React Query cache is app-global and survives sign-out/in).
+  notifications: (wallet: string, page: number) => ["notifications", wallet, page] as const,
+  unreadCount: (wallet: string) => ["notifications-unread", wallet] as const,
 };
 
 export function useCampaignUpdates(address: string | undefined, page = 1) {

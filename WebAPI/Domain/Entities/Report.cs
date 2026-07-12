@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Domain.Entities.Common;
 using Domain.Enums;
 using Domain.Events;
@@ -11,6 +12,8 @@ namespace Domain.Entities
         public Campaign? Campaign { get; private set; }
         public string ReporterWalletAddress { get; private set; } = string.Empty;
         public string Reason { get; private set; } = string.Empty;
+        /// <summary>JSON array of supporting-document URLs/CIDs (evidence: images or PDFs). Defaults to "[]".</summary>
+        public string DocumentsJson { get; private set; } = "[]";
         public ReportStatus Status { get; private set; }
         public DateTime CreatedAt { get; private set; }
         /// <summary>When an admin last changed the status. Null while still OPEN/unhandled.</summary>
@@ -18,7 +21,8 @@ namespace Domain.Entities
 
         private Report() { } // EF
 
-        public static Report Create(Guid campaignId, string reporter, string reason, string campaignTitle)
+        public static Report Create(Guid campaignId, string reporter, string reason, string campaignTitle,
+            IReadOnlyList<string>? documents = null)
         {
             var report = new Report
             {
@@ -26,6 +30,7 @@ namespace Domain.Entities
                 CampaignId = campaignId,
                 ReporterWalletAddress = reporter.ToLowerInvariant(),
                 Reason = reason,
+                DocumentsJson = JsonSerializer.Serialize(documents ?? Array.Empty<string>()),
                 Status = ReportStatus.OPEN,
                 CreatedAt = DateTime.UtcNow
             };

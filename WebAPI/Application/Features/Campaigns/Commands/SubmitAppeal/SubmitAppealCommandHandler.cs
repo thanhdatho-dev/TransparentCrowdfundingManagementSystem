@@ -24,11 +24,16 @@ namespace Application.Features.Campaigns.Commands.SubmitAppeal
             if (!string.Equals(campaign.CreatorWalletAddress, request.CreatorWallet, StringComparison.OrdinalIgnoreCase))
                 throw new ForbiddenException("Bạn không phải chủ của chiến dịch này.", ErrorCodes.Forbidden);
 
-            // An appeal is only valid while the admin's 24h window is open and not yet elapsed.
-            if (campaign.ModerationStatus != CampaignModerationStatus.UNDER_APPEAL)
+            // Appealable while in the admin's 24h window (UNDER_APPEAL) OR once suspended — a suspension
+            // is a reversible web2 hide the creator may contest at any time (esp. when an admin suspends
+            // directly, without ever opening an appeal window).
+            var status = campaign.ModerationStatus;
+            if (status != CampaignModerationStatus.UNDER_APPEAL && status != CampaignModerationStatus.SUSPENDED)
                 throw new BusinessRuleViolationException(
                     "Chiến dịch này hiện không thể kháng nghị.", ErrorCodes.InvalidCampaignStatus);
-            if (campaign.AppealDeadline is { } deadline && DateTime.UtcNow > deadline)
+            // The deadline only gates the pre-suspension window; SUSPENDED has no deadline.
+            if (status == CampaignModerationStatus.UNDER_APPEAL
+                && campaign.AppealDeadline is { } deadline && DateTime.UtcNow > deadline)
                 throw new BusinessRuleViolationException(
                     "Thời hạn kháng nghị đã kết thúc.", ErrorCodes.InvalidCampaignStatus);
 

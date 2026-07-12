@@ -15,8 +15,8 @@ namespace Application.Features.Campaigns.Commands.CreateDraft
                 .Must(c => CampaignCategoryCodes.TryParse(c) is not null)
                 .WithMessage("Danh mục phải là một trong: y tế, giáo dục, cứu trợ thiên tai, cơ sở hạ tầng, hoàn cảnh khó khăn.");
             RuleFor(x => x.FundingTarget)
-                .Must(v => BigInteger.TryParse(v, out var t) && t > BigInteger.Zero)
-                .WithMessage("Mục tiêu gây quỹ phải là số nguyên dương.");
+                .Must(v => BigInteger.TryParse(v, out var t) && t >= OnChainConstants.MinFundingTarget)
+                .WithMessage("Mục tiêu gây quỹ tối thiểu là 100 USDT.");
             RuleFor(x => x.EndAt)
                 .Must(BeWithinContractWindow)
                 .WithMessage("Thời gian kết thúc phải cách hiện tại từ 24 giờ đến 90 ngày.");

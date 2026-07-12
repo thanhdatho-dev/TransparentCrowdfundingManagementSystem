@@ -85,6 +85,7 @@ export interface Report {
   campaignAddress?: string | null;
   reporterWalletAddress: string;
   reason: string;
+  documents: string[];
   status: string;
   createdAt: string;
 }

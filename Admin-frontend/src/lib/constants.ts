@@ -13,7 +13,7 @@ const CHAINS: Record<number, ChainMeta> = {
     explorer: "https://sepolia.etherscan.io",
     contracts: {
       mockUsdt: "0xcBe9d0D8dBF513cEb98C0CE99F566b7efA97E2C0",
-      platform: "0x595c3D8bAA4F8FBEb6B53116Ef15E3DF5ff1Ee40",
+      platform: "0xb01C9aC0b8c3689087F14C3B06383eda0A173D65",
     },
   },
   80002: {
@@ -21,7 +21,7 @@ const CHAINS: Record<number, ChainMeta> = {
     explorer: "https://amoy.polygonscan.com",
     contracts: {
       mockUsdt: "0xE6e732a87758A663bd14D6F7E6343CCF37d8Fead",
-      platform: "0xf544f18cc35dB58190e25634339f842Ad915e43a",
+      platform: "0x2A760E4D2fdb5155De573Eba4ABbD635b05B4365",
     },
   },
 };

@@ -116,6 +116,67 @@ namespace Infrastructure.Blockchain.Indexing
 
             await NotifyNewProposalsAsync(campaign, address, chainProposals.Count, ct).ConfigureAwait(false);
             await ReconcileVotesAsync(campaign, chain, address, chainProposals, ct).ConfigureAwait(false);
+            await ReconcileDonationLogsAsync(campaign, chain, address, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Attach the real tx hash to donations the view-call backfill could only record hashless.
+        /// <see cref="ReconcileDonationsAsync"/> makes donations appear immediately, but a view call
+        /// can't return the originating transaction, so those rows are synthetic (no explorer link).
+        /// Here we re-scan <c>Donated</c> logs (which carry the tx hash) and insert the authoritative
+        /// row; the synthetic copy is then dropped by the same-key logic on the next cycle. We only
+        /// scan while a synthetic row remains, incrementally from a saved cursor, a bounded number of
+        /// blocks per cycle — so the free-tier RPC isn't hammered. Dedup is by (campaign, txHash,
+        /// logIndex), exactly as the forward indexer, so the two paths never double-insert.
+        /// </summary>
+        private async Task ReconcileDonationLogsAsync(Campaign campaign, ChainContext chain, string address, CancellationToken ct)
+        {
+            // Filter on the column (StartsWith → SQL LIKE), not the computed IsReconciled property,
+            // which EF can't translate to SQL.
+            var hasSynthetic = await _context.Donations
+                .AnyAsync(d => d.CampaignId == campaign.Id && d.TxHash.StartsWith(Donation.ReconciledTxPrefix), ct)
+                .ConfigureAwait(false);
+            if (!hasSynthetic) return; // every donation already has its authoritative event row
+
+            var cursorKey = $"donation-logs:{address.ToLowerInvariant()}";
+            var head = await _reader.GetLatestConfirmedBlockAsync(chain.ChainId, ct).ConfigureAwait(false);
+            var cursor = await _progress.GetLastProcessedBlockAsync(cursorKey, ct).ConfigureAwait(false) ?? chain.Options.StartBlock;
+            if (cursor >= head) return; // swept the confirmed range; remaining synthetics' logs aren't confirmed yet
+
+            var from = Math.Max(cursor, chain.Options.StartBlock);
+            var to = Math.Min(from + VoteBackfillBlocksPerCycle, head);
+            var step = Math.Max(1, chain.Options.MaxBlockRange);
+            var added = 0;
+
+            for (var b = from; b <= to; b += step)
+            {
+                var end = Math.Min(b + step - 1, to);
+                var donations = await _reader.GetDonatedEventsAsync(chain.ChainId, address, b, end, ct).ConfigureAwait(false);
+                foreach (var cd in donations)
+                    if (await UpsertDonationLogAsync(campaign, address, cd, ct).ConfigureAwait(false)) added++;
+            }
+
+            await _progress.SaveProgressAsync(cursorKey, to, DateTime.UtcNow, ct).ConfigureAwait(false);
+            if (added > 0)
+                _logger.LogInformation("Donation hash backfill: +{Added} rows for {Address} (blocks {From}-{To}).",
+                    added, address, from, to);
+        }
+
+        /// <summary>Insert the authoritative (real tx hash) donation row if it isn't already present.
+        /// The synthetic view-call copy for the same donation is removed by <see cref="ReconcileDonationsAsync"/>
+        /// on the next cycle (same donor/amount/timestamp key, now superseded).</summary>
+        private async Task<bool> UpsertDonationLogAsync(Campaign campaign, string address, ChainDonationLog cd, CancellationToken ct)
+        {
+            var txHash = cd.TxHash.ToLowerInvariant();
+            var exists = await _context.Donations
+                .AnyAsync(d => d.CampaignId == campaign.Id && d.TxHash == txHash && d.LogIndex == cd.LogIndex, ct)
+                .ConfigureAwait(false);
+            if (exists) return false; // the forward indexer already recorded this exact tx
+
+            _context.Donations.Add(Donation.Index(
+                campaign.Id, address, cd.Donor, cd.Amount, cd.DonatedAt, txHash, cd.BlockNumber, cd.LogIndex));
+            await _context.SaveChangesAsync(ct).ConfigureAwait(false);
+            return true;
         }
 
         /// <summary>Notify donors when a new spending proposal is opened (#3 / #10). Like the donation
@@ -133,13 +194,13 @@ namespace Infrastructure.Blockchain.Indexing
             }
             if (chainCount <= notified.Value) return;
 
-            var name = !string.IsNullOrWhiteSpace(campaign.Title) ? campaign.Title : "A campaign you back";
+            var name = !string.IsNullOrWhiteSpace(campaign.Title) ? campaign.Title : "Một chiến dịch bạn ủng hộ";
             await _notifications.NotifyCampaignDonorsAsync(
                 campaign.Id,
                 new NotificationContent(
                     NotificationType.NewProposal,
-                    "New spending proposal",
-                    $"\"{name}\" opened a spending proposal for you to vote on.",
+                    "Đề xuất chi tiêu mới",
+                    $"\"{name}\" vừa mở một đề xuất chi tiêu để bạn bỏ phiếu.",
                     Link: $"/campaigns/{address}",
                     Metadata: new { address }),
                 excludeWallet: null, ct).ConfigureAwait(false);
@@ -288,15 +349,15 @@ namespace Infrastructure.Blockchain.Indexing
             if (chainCount <= notified.Value) return; // nothing new
 
             var delta = chainCount - (int)notified.Value;
-            var name = !string.IsNullOrWhiteSpace(campaign.Title) ? campaign.Title : "Your campaign";
+            var name = !string.IsNullOrWhiteSpace(campaign.Title) ? campaign.Title : "Chiến dịch của bạn";
             await _notifications.NotifyAsync(
                 [campaign.CreatorWalletAddress],
                 new NotificationContent(
                     NotificationType.NewDonation,
-                    "New donation received",
+                    "Nhận được quyên góp mới",
                     delta == 1
-                        ? $"\"{name}\" just received a new donation."
-                        : $"\"{name}\" received {delta} new donations.",
+                        ? $"\"{name}\" vừa nhận được một khoản quyên góp mới."
+                        : $"\"{name}\" vừa nhận được {delta} khoản quyên góp mới.",
                     Link: $"/campaigns/{address}",
                     Metadata: new { address }),
                 ct).ConfigureAwait(false);

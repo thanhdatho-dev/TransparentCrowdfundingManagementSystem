@@ -217,6 +217,40 @@ namespace Domain.Entities
             Touch(adminId);
         }
 
+        // Report-driven auto-suspend policy (a reversible web2 hide + open for appeal). Reporters are
+        // paying donors, one active report each (Sybil-resistant), so a modest rate carries weight.
+        // Hybrid so neither tiny nor huge campaigns misbehave:
+        //   floor  — never fire on 1–2 reporters (kills small-N griefing);
+        //   rate   — 10% of donors is a genuine broad-concern signal;
+        //   cap    — a large absolute count protects mega-campaigns without waiting for the full 10%.
+        public const int AutoSuspendMinReporters = 3;
+        public const int AutoSuspendPercent = 10;
+        public const int AutoSuspendAbsoluteCap = 25;
+
+        /// <summary>Auto-suspend (a reversible web2 hide) and open the campaign for appeal once donor
+        /// reports carry enough weight (see the policy constants). No-op unless currently REPORTED —
+        /// leaves clean, admin-driven (UNDER_APPEAL) and terminal (SUSPENDED/BANNED) campaigns untouched.
+        /// Suspended campaigns are appealable at any time, so no deadline is set. Returns true if it fired.</summary>
+        public bool TryAutoSuspendForReports(int activeReporterCount, int donorCount)
+        {
+            if (ModerationStatus != CampaignModerationStatus.REPORTED) return false;
+            if (donorCount <= 0) return false;
+
+            // Floor first: below it, leave to manual admin review.
+            if (activeReporterCount < AutoSuspendMinReporters) return false;
+            // Then either the 10% rate (integer-safe) or the absolute escalation cap.
+            var meetsRate = activeReporterCount * 100 >= donorCount * AutoSuspendPercent;
+            var meetsCap = activeReporterCount >= AutoSuspendAbsoluteCap;
+            if (!meetsRate && !meetsCap) return false;
+
+            ModerationStatus = CampaignModerationStatus.SUSPENDED;
+            AppealDeadline = null; // suspended ⇒ appealable anytime, no deadline
+            Touch("auto-moderation");
+            RaiseDomainEvent(new CampaignAutoSuspendedEvent(
+                Id, Title, CreatorWalletAddress, activeReporterCount, donorCount));
+            return true;
+        }
+
         public void RestoreModeration(string adminId)
         {
             ModerationStatus = CampaignModerationStatus.NONE;

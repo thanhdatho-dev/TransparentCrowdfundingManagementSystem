@@ -57,7 +57,7 @@ describe("CrowdFundingPlatform", function () {
       const creatorBalBefore = await usdt.balanceOf(creator.address);
 
       await expect(
-        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt)
+        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0)
       ).to.emit(platform, "CampaignPublished");
 
       const cloneAddr = await platform.campaignList(0);
@@ -80,7 +80,7 @@ describe("CrowdFundingPlatform", function () {
       const { platform, creator } = await loadFixture(deployFixture);
       const endAt = (await time.latest()) + THIRTY_DAYS;
       await expect(
-        platform.connect(creator).publishCampaign(0, endAt)
+        platform.connect(creator).publishCampaign(0, endAt, 0)
       ).to.be.revertedWithCustomError(platform, "InvalidFundingTarget");
     });
 
@@ -88,7 +88,7 @@ describe("CrowdFundingPlatform", function () {
       const { platform, creator } = await loadFixture(deployFixture);
       const endAt = (await time.latest()) + THIRTY_DAYS;
       await expect(
-        platform.connect(creator).publishCampaign(USDT(99), endAt)
+        platform.connect(creator).publishCampaign(USDT(99), endAt, 0)
       ).to.be.revertedWithCustomError(platform, "InvalidFundingTarget");
     });
 
@@ -96,7 +96,7 @@ describe("CrowdFundingPlatform", function () {
       const { platform, creator } = await loadFixture(deployFixture);
       const endAt = (await time.latest()) + ONE_DAY - 10;
       await expect(
-        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt)
+        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0)
       ).to.be.revertedWithCustomError(platform, "InvalidEndTime");
     });
 
@@ -104,14 +104,14 @@ describe("CrowdFundingPlatform", function () {
       const { platform, creator } = await loadFixture(deployFixture);
       const endAt = (await time.latest()) + 91 * 24 * 60 * 60;
       await expect(
-        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt)
+        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0)
       ).to.be.revertedWithCustomError(platform, "InvalidEndTime");
     });
 
     it("records the clone in the O(1) isCampaign registry", async function () {
       const { platform, creator } = await loadFixture(deployFixture);
       const endAt = (await time.latest()) + THIRTY_DAYS;
-      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt);
+      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0);
       const cloneAddr = await platform.campaignList(0);
       expect(await platform.isCampaign(cloneAddr)).to.equal(true);
       expect(await platform.isCampaign(ethers.ZeroAddress)).to.equal(false);
@@ -123,7 +123,7 @@ describe("CrowdFundingPlatform", function () {
         .connect(creator)
         .approve(await platform.getAddress(), USDT(1_000_000));
       const endAt = (await time.latest()) + THIRTY_DAYS;
-      await expect(platform.connect(creator).publishCampaign(USDT(100), endAt))
+      await expect(platform.connect(creator).publishCampaign(USDT(100), endAt, 0))
         .to.not.be.reverted;
     });
   });
@@ -132,7 +132,7 @@ describe("CrowdFundingPlatform", function () {
     it("only owner can ban", async function () {
       const { platform, creator } = await loadFixture(deployFixture);
       const endAt = (await time.latest()) + THIRTY_DAYS;
-      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt);
+      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0);
       const cloneAddr = await platform.campaignList(0);
 
       await expect(
@@ -150,7 +150,7 @@ describe("CrowdFundingPlatform", function () {
     it("transitions the campaign to BANNED and emits an event", async function () {
       const { platform, owner, creator } = await loadFixture(deployFixture);
       const endAt = (await time.latest()) + THIRTY_DAYS;
-      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt);
+      await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0);
       const cloneAddr = await platform.campaignList(0);
 
       await expect(platform.connect(owner).banCampaign(cloneAddr))
@@ -169,7 +169,7 @@ describe("CrowdFundingPlatform", function () {
         .approve(await platform.getAddress(), USDT(10_000_000));
       const endAt = (await time.latest()) + THIRTY_DAYS;
       for (let i = 0; i < count; i++) {
-        await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt);
+        await platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0);
       }
     }
 
@@ -221,12 +221,12 @@ describe("CrowdFundingPlatform", function () {
 
       await platform.connect(owner).pause();
       await expect(
-        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt)
+        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0)
       ).to.be.revertedWithCustomError(platform, "EnforcedPause");
 
       await platform.connect(owner).unpause();
       await expect(
-        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt)
+        platform.connect(creator).publishCampaign(FUNDING_TARGET, endAt, 0)
       ).to.emit(platform, "CampaignPublished");
     });
   });

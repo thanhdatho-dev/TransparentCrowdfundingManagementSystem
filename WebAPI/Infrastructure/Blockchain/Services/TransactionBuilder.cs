@@ -28,8 +28,8 @@ namespace Infrastructure.Blockchain.Services
         public PreparedTransactionDto BuildApprove(int chainId, string spender, BigInteger amount) =>
             To(chainId, UsdtAddress(chainId), new ApproveFunction { Spender = spender, Amount = amount });
 
-        public PreparedTransactionDto BuildPublish(int chainId, BigInteger fundingTarget, BigInteger endAtUnix) =>
-            To(chainId, PlatformAddress(chainId), new PublishCampaignFunction { FundingTarget = fundingTarget, EndAt = endAtUnix });
+        public PreparedTransactionDto BuildPublish(int chainId, BigInteger fundingTarget, BigInteger endAtUnix, byte category) =>
+            To(chainId, PlatformAddress(chainId), new PublishCampaignFunction { FundingTarget = fundingTarget, EndAt = endAtUnix, Category = category });
 
         public PreparedTransactionDto BuildCreateProposal(int chainId, string campaignAddress, IReadOnlyList<byte[]> ipfsCids, BigInteger amount, BigInteger endAtUnix) =>
             To(chainId, campaignAddress, new CreateProposalFunction { IpfsCID = [.. ipfsCids], Amount = amount, EndAt = endAtUnix });

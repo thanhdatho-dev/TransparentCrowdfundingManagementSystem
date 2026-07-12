@@ -32,9 +32,10 @@ namespace Domain.Interfaces.Repositories
         Task<(IReadOnlyList<Campaign> Items, int Total)> ListForReviewAsync(
             CampaignWeb2Status? status, int page, int pageSize, bool newestFirst = true, CancellationToken ct = default);
 
-        /// <summary>A creator's campaigns currently in the appeal window (moderation UNDER_APPEAL),
-        /// for the creator's appeal page.</summary>
-        Task<IReadOnlyList<Campaign>> ListByCreatorUnderAppealAsync(string creator, CancellationToken ct = default);
+        /// <summary>A creator's campaigns they may currently appeal: UNDER_APPEAL (the admin's 24h
+        /// window) or SUSPENDED (a reversible web2 hide the creator can contest to get lifted). For the
+        /// creator's appeal page.</summary>
+        Task<IReadOnlyList<Campaign>> ListByCreatorAppealableAsync(string creator, CancellationToken ct = default);
 
         /// <summary>Per-category counts of publicly listable campaigns (for /categories).</summary>
         Task<IReadOnlyDictionary<CampaignCategory, int>> ListedCategoryCountsAsync(CancellationToken ct = default);

@@ -9,16 +9,17 @@ import {
   RocketLaunch,
   CheckCircle,
   ClockCountdown,
-  LinkSimple,
   ArrowSquareOut,
   Trash,
+  Coins,
+  Warning,
 } from "@phosphor-icons/react";
 import { Container } from "@/components/layout/Layout";
 import { Card, CardBody } from "@/components/ui/Card";
 import { Button, ButtonLink } from "@/components/ui/Button";
 import { Input, Textarea, Select } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
-import { Loading, ErrorState } from "@/components/ui/States";
+import { Loading, ErrorState, Spinner } from "@/components/ui/States";
 import { MediaUpload } from "@/components/media/MediaUpload";
 import { Web2Badge } from "@/components/campaign/badges";
 import { TxModal } from "@/components/campaign/TxModal";
@@ -27,9 +28,10 @@ import { useCampaign, qk } from "@/hooks/queries";
 import { useAuth } from "@/auth/AuthProvider";
 import { useToast } from "@/components/ui/Toast";
 import { useTxRunner } from "@/hooks/useTxRunner";
-import { Creator } from "@/lib/endpoints";
+import { Creator, Dev } from "@/lib/endpoints";
 import { errorCode, errorMessage } from "@/lib/api";
-import { toBaseUnits, formatUsdt } from "@/lib/format";
+import { toBaseUnits, formatUsdt, usdt } from "@/lib/format";
+import { useUsdtBalance } from "@/hooks/useUsdtBalance";
 import { CATEGORIES, CHAIN_ID, SUPPORTED_CHAIN_IDS, chainNameFor, explorerFor } from "@/lib/constants";
 import type { CampaignDetail } from "@/lib/types";
 
@@ -43,6 +45,7 @@ const CAMPAIGN_PUBLISHED_ABI = [
       { name: "campaign", type: "address", indexed: true },
       { name: "creator", type: "address", indexed: true },
       { name: "fundingTarget", type: "uint256", indexed: false },
+      { name: "category", type: "uint8", indexed: false },
     ],
   },
 ] as const;
@@ -389,7 +392,7 @@ function PublishStep({ campaign, onChanged }: { campaign: CampaignDetail; onChan
   const qc = useQueryClient();
   const tx = useTxRunner();
   const publicClient = usePublicClient();
-  const { chainId: walletChainId } = useAccount();
+  const { address, chainId: walletChainId } = useAccount();
 
   // Publish to the network the creator chose for the campaign (campaign.chainId). tx.run prompts the
   // wallet to switch to it. Fall back to the wallet's / build's chain only for legacy drafts that
@@ -403,9 +406,38 @@ function PublishStep({ campaign, onChanged }: { campaign: CampaignDetail; onChan
   const [modalOpen, setModalOpen] = useState(false);
   const [done, setDone] = useState(false);
   const [allowanceNote, setAllowanceNote] = useState<string | null>(null);
+  const [requiredFee, setRequiredFee] = useState<string | null>(null);
   const [linkAddr, setLinkAddr] = useState("");
   const [publishedHash, setPublishedHash] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
+  // Only surfaced as a fallback when the clone address can't be auto-detected/linked from the receipt.
+  const [needsManual, setNeedsManual] = useState(false);
+  const [faucetBusy, setFaucetBusy] = useState(false);
+
+  // The creator's USDT balance on the target chain — they must hold the 5% deposit fee, which
+  // publishCampaign pulls via transferFrom. With 0 balance the publish tx reverts on-chain.
+  const { balance, refetch: refetchBalance } = useUsdtBalance(address, publishChainId);
+  const insufficientFee =
+    requiredFee != null && balance != null && BigInt(balance) < BigInt(requiredFee);
+
+  // Dev faucet: mint test USDT to the creator so they can cover the publish deposit fee.
+  const getTestUsdt = async () => {
+    if (!address) return;
+    setFaucetBusy(true);
+    try {
+      const r = await Dev.faucet(address, undefined, publishChainId);
+      toast.success(
+        "Đang mint USDT thử nghiệm",
+        `~${r.mintedUsdt.toLocaleString()} USDT đang được chuyển — đợi ~15s để xác nhận rồi phát hành.`,
+      );
+      window.setTimeout(() => void refetchBalance(), 12_000);
+      window.setTimeout(() => void refetchBalance(), 25_000);
+    } catch (e) {
+      toast.error("Lấy USDT thất bại", errorMessage(e));
+    } finally {
+      setFaucetBusy(false);
+    }
+  };
 
   // Surface the 5% fee approval status up front (on the target chain).
   useEffect(() => {
@@ -413,6 +445,7 @@ function PublishStep({ campaign, onChanged }: { campaign: CampaignDetail; onChan
     Creator.publishAllowance(campaign.id, publishChainId)
       .then((a) => {
         if (!active) return;
+        setRequiredFee(a.required);
         setAllowanceNote(
           a.needsApproval
             ? `Phát hành sẽ thu phí nền tảng ${formatUsdt(a.required)} USDT. Bạn sẽ cho phép chi tiêu trước.`
@@ -441,6 +474,24 @@ function PublishStep({ campaign, onChanged }: { campaign: CampaignDetail; onChan
     }
   };
 
+  // Link the freshly-published clone to the draft. Returns true on success (then we navigate away).
+  const linkClone = async (addr: string): Promise<boolean> => {
+    setLinking(true);
+    try {
+      await Creator.link(campaign.id, addr, publishChainId);
+      qc.invalidateQueries({ queryKey: qk.campaign(campaign.id) });
+      toast.success("Đã liên kết chiến dịch", "Chiến dịch của bạn đã hoạt động.");
+      onChanged();
+      navigate(`/campaigns/${addr}`);
+      return true;
+    } catch (e) {
+      toast.error("Không thể liên kết", errorMessage(e));
+      return false;
+    } finally {
+      setLinking(false);
+    }
+  };
+
   const publish = async () => {
     setDone(false);
     setModalOpen(true);
@@ -453,42 +504,49 @@ function PublishStep({ campaign, onChanged }: { campaign: CampaignDetail; onChan
         type: "publish",
         description: `Phát hành "${campaign.title}" on-chain. Bạn sẽ cho phép chi tiêu phí đặt cọc nền tảng 5%, sau đó bản sao chiến dịch được tạo và bắt đầu nhận quyên góp.`,
       });
-      setDone(true);
+      // Tx confirmed. Skip the modal's success screen — dim the page with a spinner (via the early
+      // return below) while we auto-detect the clone and link it, then navigate straight to the campaign.
       setPublishedHash(hash);
+
       const clone = await detectClone(hash);
-      if (clone) setLinkAddr(clone);
-      toast.success("Đã phát hành on-chain", "Xác nhận địa chỉ chiến dịch để hoàn tất.");
+      if (clone) {
+        setLinkAddr(clone);
+        const ok = await linkClone(clone); // navigates to the campaign on success
+        if (!ok) setNeedsManual(true); // linking failed → let the creator retry/confirm manually
+      } else {
+        // Couldn't decode the event (e.g. RPC hiccup) → fall back to manual entry.
+        setNeedsManual(true);
+        toast.success("Đã phát hành on-chain", "Xác nhận địa chỉ chiến dịch để hoàn tất.");
+      }
     } catch (e) {
       if (!tx.error) toast.error("Phát hành thất bại", errorMessage(e));
     }
   };
 
-  const link = async () => {
+  const linkManual = async () => {
     if (!/^0x[a-fA-F0-9]{40}$/.test(linkAddr.trim())) {
       toast.error("Địa chỉ không hợp lệ", "Hãy dán địa chỉ smart contract chiến dịch đã triển khai.");
       return;
     }
-    setLinking(true);
-    try {
-      await Creator.link(campaign.id, linkAddr.trim(), publishChainId);
-      qc.invalidateQueries({ queryKey: qk.campaign(campaign.id) });
-      toast.success("Đã liên kết chiến dịch", "Chiến dịch của bạn đã hoạt động.");
-      onChanged();
-      navigate(`/campaigns/${linkAddr.trim()}`);
-    } catch (e) {
-      toast.error("Không thể liên kết", errorMessage(e));
-    } finally {
-      setLinking(false);
-    }
+    await linkClone(linkAddr.trim());
   };
 
-  // After a successful publish, collect the clone address and link it.
+  // After a successful publish: dim the whole page with a spinner while the backend links the clone,
+  // then navigate straight to the campaign. Only drop to the manual form if auto-linking failed.
+  if (publishedHash && !needsManual) {
+    return (
+      <div className="fixed inset-0 z-[70] flex items-center justify-center bg-zinc-950/60 backdrop-blur-sm">
+        <Spinner size={48} />
+      </div>
+    );
+  }
+
   if (publishedHash) {
     return (
       <div className="mt-4">
-        <div className="flex items-start gap-2.5 rounded-xl bg-accent-soft p-3 text-sm text-accent-soft-fg">
-          <LinkSimple size={18} weight="bold" className="mt-0.5 shrink-0" />
-          <p>Đã phát hành. Xác nhận địa chỉ smart contract mới để gắn nó với chiến dịch của bạn.</p>
+        <div className="flex items-start gap-2.5 rounded-xl bg-warn-soft p-3 text-sm text-warn">
+          <Warning size={18} weight="fill" className="mt-0.5 shrink-0" />
+          <p>Đã phát hành, nhưng chưa tự gắn được địa chỉ. Hãy xác nhận địa chỉ smart contract để hoàn tất.</p>
         </div>
         <Input
           className="mt-4 font-mono"
@@ -508,7 +566,7 @@ function PublishStep({ campaign, onChanged }: { campaign: CampaignDetail; onChan
         >
           Tìm địa chỉ trên block explorer <ArrowSquareOut size={12} weight="bold" />
         </a>
-        <Button className="mt-4" fullWidth loading={linking} onClick={link}>
+        <Button className="mt-4" fullWidth loading={linking} onClick={linkManual}>
           Hoàn tất và đưa vào hoạt động
         </Button>
       </div>
@@ -522,9 +580,40 @@ function PublishStep({ campaign, onChanged }: { campaign: CampaignDetail; onChan
         <p>Đã duyệt. Phát hành on-chain để triển khai smart contract chiến dịch và mở gây quỹ.</p>
       </div>
       {allowanceNote && <p className="mt-3 text-xs text-muted">{allowanceNote}</p>}
-      <Button className="mt-4" fullWidth onClick={publish}>
+
+      {/* Creator must hold the 5% deposit fee — publishCampaign pulls it via transferFrom, so an
+          empty balance reverts the publish tx. Surface the balance + a dev faucet to top up. */}
+      <div className="mt-3 flex items-center justify-between rounded-xl bg-surface-2 px-3 py-2 text-sm">
+        <span className="inline-flex items-center gap-1.5 text-muted">
+          <Coins size={15} weight="bold" /> Số dư của bạn
+        </span>
+        <span className="font-mono font-medium text-fg tnum">
+          {balance != null ? `${usdt(balance)} USDT` : "…"}
+        </span>
+      </div>
+      {insufficientFee && (
+        <p className="mt-2 flex items-start gap-1.5 text-xs text-warn">
+          <Warning size={14} weight="fill" className="mt-0.5 shrink-0" />
+          Số dư USDT không đủ để trả phí đặt cọc {requiredFee ? formatUsdt(requiredFee) : ""} USDT — giao
+          dịch phát hành sẽ bị hoàn tác. Hãy nạp thêm USDT trước.
+        </p>
+      )}
+
+      <Button className="mt-4" fullWidth onClick={publish} disabled={insufficientFee}>
         <RocketLaunch size={17} weight="bold" /> Phát hành on-chain
       </Button>
+
+      {import.meta.env.DEV && (
+        <button
+          type="button"
+          onClick={getTestUsdt}
+          disabled={faucetBusy}
+          className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-accent-text hover:underline disabled:opacity-50"
+        >
+          <Coins size={14} weight="bold" />
+          {faucetBusy ? "Đang mint USDT thử nghiệm…" : "Cần USDT để trả phí? Lấy ngay (dev)"}
+        </button>
+      )}
 
       <TxModal
         open={modalOpen}

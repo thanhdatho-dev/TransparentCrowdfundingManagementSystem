@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { CaretLeftIcon, ArrowSquareOutIcon, Broadcast, Clock, Calendar } from "@phosphor-icons/react";
@@ -27,16 +27,43 @@ export function CampaignDetail() {
 
   // Live pushes patch the cached detail in place.
   useCampaignRealtime(campaign?.address, {
-    onFunding: (u) =>
-      qc.setQueryData<Campaign>(qk.campaign(address), (prev) =>
-        prev ? { ...prev, ...u } : prev,
-      ),
-    onState: (u) =>
-      qc.setQueryData<Campaign>(qk.campaign(address), (prev) =>
-        prev ? { ...prev, ...u } : prev,
-      ),
+    onFunding: (u) => {
+      qc.setQueryData<Campaign>(qk.campaign(address), (prev) => (prev ? { ...prev, ...u } : prev));
+      // Reaching the target auto-activates the campaign on-chain. Funding pushes can race the state
+      // change (or carry a pre-activation snapshot), so refetch the authoritative state — otherwise a
+      // stale FUNDING sticks and hides ACTIVE-gated creator actions like "create proposal".
+      try {
+        if (BigInt(u.fundedAmount || "0") >= BigInt(u.fundingTarget || "0"))
+          qc.invalidateQueries({ queryKey: qk.campaign(address) });
+      } catch {
+        /* non-numeric payload — ignore */
+      }
+    },
+    onState: (u) => {
+      qc.setQueryData<Campaign>(qk.campaign(address), (prev) => (prev ? { ...prev, ...u } : prev));
+      // A state transition is authoritative and rare — refetch to be certain the UI gates match.
+      qc.invalidateQueries({ queryKey: qk.campaign(address) });
+    },
     onVote: () => qc.invalidateQueries({ queryKey: qk.currentProposal(address) }),
   });
+
+  // Self-heal a stale FUNDING state with no incoming event: if the cache still says FUNDING but the
+  // target is already met, the campaign has auto-activated on-chain — refetch once to pull the
+  // authoritative ACTIVE state so the creator's "create proposal" form appears without a manual reload.
+  const healedRef = useRef(false);
+  useEffect(() => {
+    if (!campaign || healedRef.current) return;
+    let funded = false;
+    try {
+      funded = BigInt(campaign.fundedAmount || "0") >= BigInt(campaign.fundingTarget || "0");
+    } catch {
+      /* ignore */
+    }
+    if (campaign.state === "FUNDING" && funded) {
+      healedRef.current = true; // guard: refetch at most once (avoid a loop on backend lag)
+      refetch();
+    }
+  }, [campaign, refetch]);
 
   if (isLoading) return <DetailSkeleton />;
 

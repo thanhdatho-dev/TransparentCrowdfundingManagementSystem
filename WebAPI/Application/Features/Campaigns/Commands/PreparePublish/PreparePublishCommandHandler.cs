@@ -38,16 +38,26 @@ namespace Application.Features.Campaigns.Commands.PreparePublish
             // Platform pulls a 5% deposit fee at publish; creator must approve it first.
             var platform = _txBuilder.PlatformAddress(request.ChainId);
             var fee = campaign.FundingTarget * 5 / 100;
+
+            // The deposit transferFrom reverts the publish if the creator can't cover the fee — pre-check
+            // the balance so a doomed tx never reaches the wallet (allowance alone isn't enough).
+            var balance = await _chain.GetUsdtBalanceAsync(request.ChainId, request.CreatorWallet, ct);
+            if (balance < fee)
+                throw new BusinessRuleViolationException(
+                    "Số dư USDT không đủ để trả phí đặt cọc 5% khi phát hành chiến dịch.", ErrorCodes.InsufficientBalance);
+
             var allowance = await _chain.GetAllowanceAsync(request.ChainId, request.CreatorWallet, platform, ct);
             var needsApproval = allowance < fee;
 
             var endAtUnix = (BigInteger)new DateTimeOffset(campaign.EndAt!.Value, TimeSpan.Zero).ToUnixTimeSeconds();
 
+            // The on-chain publishCampaign takes the category so the platform can lock the matching
+            // withdraw policy into the clone. Category ordinals match the CampaignCategory enum.
             return new PreparedTxResultDto
             {
                 NeedsApproval = needsApproval,
                 Approve = needsApproval ? _txBuilder.BuildApprove(request.ChainId, platform, fee) : null,
-                Transaction = _txBuilder.BuildPublish(request.ChainId, campaign.FundingTarget, endAtUnix)
+                Transaction = _txBuilder.BuildPublish(request.ChainId, campaign.FundingTarget, endAtUnix, (byte)campaign.Category)
             };
         }
     }
